@@ -1,0 +1,184 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getFirestore, doc, onSnapshot, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { firebaseConfig, LEAGUE_DOC_PATH, STORAGE_KEY, MAX_PICK_MONS, BUDGET, FIRST_PICK_MS, LATER_PICK_MS } from "./config.js";
+
+export function defaultState() {
+  return {
+    users: [{ id: "admin", username: "admin", password: "admin123", role: "admin" }],
+    draftGroups: [
+      { id: 1, name: "Draft Pool A", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null },
+      { id: 2, name: "Draft Pool B", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null }
+    ],
+    battleGroups: [
+      { id: 1, name: "Group A", playerIds: [] },
+      { id: 2, name: "Group B", playerIds: [] },
+      { id: 3, name: "Group C", playerIds: [] },
+      { id: 4, name: "Group D", playerIds: [] }
+    ],
+    playersMeta: {},
+    draftRolled: false,
+    ordersRolled: false,
+    battleRolled: false,
+    currentWeek: 0,
+    matchups: [],
+    playoffs: null
+  };
+}
+
+export let state = loadLocalState();
+let leagueDocRef = null;
+let firebaseConnected = false;
+
+function loadLocalState() {
+  try {
+    const r = localStorage.getItem(STORAGE_KEY);
+    return r ? JSON.parse(r) : defaultState();
+  } catch {
+    return defaultState();
+  }
+}
+
+export function setState(newState) {
+  state = newState;
+}
+
+export function updateSyncBadges(connected, label) {
+  firebaseConnected = connected;
+  ["authSyncPill", "navSyncPill"].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = label;
+    el.className = "sync-pill" + (connected ? "" : " local");
+  });
+}
+
+export async function saveState(onError) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  if (firebaseConnected && leagueDocRef) {
+    try {
+      await setDoc(leagueDocRef, state);
+    } catch (err) {
+      console.error("Firebase save error:", err);
+      if (onError) onError("Firebase sync error — saved locally.");
+    }
+  }
+}
+
+export function initFirebase(onSync) {
+  const isConfigured = firebaseConfig.apiKey && !firebaseConfig.apiKey.startsWith("YOUR_");
+  if (!isConfigured) {
+    updateSyncBadges(false, "Local Mode (Add Firebase Config)");
+    return;
+  }
+  try {
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+    leagueDocRef = doc(db, ...LEAGUE_DOC_PATH);
+    onSnapshot(
+      leagueDocRef,
+      (snap) => {
+        if (snap.exists()) {
+          state = snap.data();
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        } else {
+          setDoc(leagueDocRef, state);
+        }
+        updateSyncBadges(true, "● Firebase Live");
+        if (onSync) onSync();
+      },
+      (err) => {
+        console.error("Firestore listener error:", err);
+        updateSyncBadges(false, "Firebase Error (Local Fallback)");
+      }
+    );
+  } catch (err) {
+    console.error("Firebase init failed:", err);
+    updateSyncBadges(false, "Local Mode");
+  }
+}
+
+export const getPlayers = () => state.users.filter(u => u.role === "player");
+export const getUser = (id) => state.users.find(u => u.id === id);
+
+export function getMeta(uid) {
+  if (!state.playersMeta[uid]) {
+    state.playersMeta[uid] = { draftGroupId: null, orderNo: null, battleGroupId: null, pointsSpent: 0, roster: [], wins: 0, losses: 0 };
+  }
+  return state.playersMeta[uid];
+}
+
+export function shuffle(arr) {
+  const x = [...arr];
+  for (let i = x.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [x[i], x[j]] = [x[j], x[i]];
+  }
+  return x;
+}
+
+export function getSnakeTurn(order, idx) {
+  const n = order.length;
+  if (!n || idx < 0) return null;
+  const r = Math.floor(idx / n);
+  const p = idx % n;
+  return { playerId: order[r % 2 === 0 ? p : n - 1 - p], round: r + 1 };
+}
+
+export function getDraftedInPool(gid) {
+  const g = state.draftGroups.find(x => x.id === gid);
+  const s = new Set();
+  if (g) g.playerIds.forEach(pid => getMeta(pid).roster.forEach(r => s.add(r.name.toLowerCase())));
+  return s;
+}
+
+export function findNextEligible(g, start) {
+  const max = g.draftOrder.length * MAX_PICK_MONS;
+  for (let i = start; i < max; i++) {
+    const t = getSnakeTurn(g.draftOrder, i);
+    if (t) {
+      const m = getMeta(t.playerId);
+      if (m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET) return i;
+    }
+  }
+  return -1;
+}
+
+export const pickDurationMs = (pid) => getMeta(pid).roster.length === 0 ? FIRST_PICK_MS : LATER_PICK_MS;
+
+export function fmtTime(ms) {
+  if (ms <= 0) return "00:00:00";
+  const s = Math.floor(ms / 1000);
+  return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map(v => String(v).padStart(2, "0")).join(":");
+}
+
+export function generateRoundRobin(ids) {
+  const list = [...ids], weeks = [];
+  for (let r = 0; r < list.length - 1; r++) {
+    const pairs = [];
+    for (let i = 0; i < list.length / 2; i++) pairs.push([list[i], list[list.length - 1 - i]]);
+    weeks.push(pairs);
+    list.splice(1, 0, list.pop());
+  }
+  return weeks;
+}
+
+export function getGroupStandings(bgId) {
+  const bg = state.battleGroups.find(x => x.id === bgId);
+  if (!bg) return [];
+  return [...bg.playerIds].sort((a, b) => {
+    const ma = getMeta(a), mb = getMeta(b);
+    if (mb.wins !== ma.wins) return mb.wins - ma.wins;
+    if (ma.losses !== mb.losses) return ma.losses - mb.losses;
+    return getUser(a).username.localeCompare(getUser(b).username);
+  });
+}
+
+export function getGlobalLeaderboard() {
+  return [...getPlayers()].sort((a, b) => {
+    const ma = getMeta(a.id), mb = getMeta(b.id);
+    if (mb.wins !== ma.wins) return mb.wins - ma.wins;
+    if (ma.losses !== mb.losses) return ma.losses - mb.losses;
+    if (mb.roster.length !== ma.roster.length) return mb.roster.length - ma.roster.length;
+    return a.username.localeCompare(b.username);
+  });
+}

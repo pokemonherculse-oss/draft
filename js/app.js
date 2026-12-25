@@ -1,0 +1,382 @@
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, ROSTER_SLOTS } from "./config.js";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js";
+import {
+  state, defaultState, setState, saveState, initFirebase,
+  getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
+  getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
+  generateRoundRobin, getGroupStandings
+} from "./state.js";
+import {
+  viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
+  viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
+  viewPool, renderPoolRows
+} from "./ui.js";
+
+let currentUser = null;
+let currentTab = "";
+let tickTimer = null;
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(window._t);
+  window._t = setTimeout(() => el.classList.add("hidden"), 3200);
+}
+
+function updateRegCounter() {
+  document.getElementById("regCounter").textContent = `Slots filled: ${getPlayers().length} / ${MAX_PLAYERS}`;
+}
+
+function setAuthMode(mode) {
+  const L = mode === "login";
+  document.getElementById("swLogin").classList.toggle("active", L);
+  document.getElementById("swReg").classList.toggle("active", !L);
+  document.getElementById("loginForm").classList.toggle("hidden", !L);
+  document.getElementById("regForm").classList.toggle("hidden", L);
+  updateRegCounter();
+}
+
+function handleRegister(e) {
+  e.preventDefault();
+  const u = document.getElementById("regUser").value.trim();
+  const p = document.getElementById("regPass").value;
+  if (getPlayers().length >= MAX_PLAYERS) return toast("All 32 slots are full.");
+  if (state.users.some(x => x.username.toLowerCase() === u.toLowerCase())) return toast("Username already taken.");
+  const id = "p_" + Date.now() + "_" + Math.floor(Math.random() * 999);
+  state.users.push({ id, username: u, password: p, role: "player" });
+  getMeta(id);
+  saveState(toast);
+  e.target.reset();
+  updateRegCounter();
+  toast(`Registered "${u}" (${getPlayers().length}/32).`);
+  setAuthMode("login");
+}
+
+function handleLogin(e) {
+  e.preventDefault();
+  const u = document.getElementById("loginUser").value.trim();
+  const p = document.getElementById("loginPass").value;
+  const user = state.users.find(x => x.username.toLowerCase() === u.toLowerCase() && x.password === p);
+  if (!user) return toast("Invalid username or password.");
+  currentUser = user;
+  document.getElementById("authScreen").classList.add("hidden");
+  document.getElementById("appScreen").classList.remove("hidden");
+  document.getElementById("navUsername").textContent = user.username;
+  const rb = document.getElementById("roleBadge");
+  rb.textContent = user.role.toUpperCase();
+  rb.className = "badge " + (user.role === "admin" ? "b-amber" : "b-blue");
+  currentTab = user.role === "admin" ? "admin" : "player_draft";
+  renderTabs();
+  if (tickTimer) clearInterval(tickTimer);
+  tickTimer = setInterval(() => {
+    document.querySelectorAll("[data-deadline]").forEach(el => {
+      el.textContent = fmtTime(Number(el.getAttribute("data-deadline")) - Date.now());
+    });
+  }, 1000);
+}
+
+function logout() {
+  currentUser = null;
+  if (tickTimer) clearInterval(tickTimer);
+  document.getElementById("appScreen").classList.add("hidden");
+  document.getElementById("authScreen").classList.remove("hidden");
+  document.getElementById("loginForm").reset();
+  updateRegCounter();
+}
+
+function renderTabs() {
+  if (!currentUser) return;
+  const tabs = currentUser.role === "admin"
+    ? [
+        { id: "admin", label: "Admin Console" },
+        { id: "draft_boards", label: "Draft Boards" },
+        { id: "leaderboard", label: "Leaderboards & Groups" },
+        { id: "weeks", label: "7-Week Schedule" },
+        { id: "playoffs", label: "Playoffs" },
+        { id: "pool", label: "Pokémon Pool (365)" }
+      ]
+    : [
+        { id: "player_draft", label: "My Draft Pool" },
+        { id: "my_roster", label: "My 12 Slots" },
+        { id: "leaderboard", label: "Leaderboards & Groups" },
+        { id: "my_matchup", label: "Matchups & Steal" },
+        { id: "playoffs", label: "Playoffs" },
+        { id: "pool", label: "Pokémon Pool (365)" }
+      ];
+  document.getElementById("navTabs").innerHTML = tabs.map(t =>
+    `<button class="nav-tab ${currentTab===t.id?'active':''}" onclick="switchTab('${t.id}')">${t.label}</button>`
+  ).join("");
+  const b = document.getElementById("tabBody");
+  if (currentTab === "admin") return viewAdmin(b);
+  if (currentTab === "draft_boards") return viewDraftBoards(b);
+  if (currentTab === "leaderboard") return viewLeaderboards(b, currentUser);
+  if (currentTab === "weeks") return viewWeeks(b);
+  if (currentTab === "playoffs") return viewPlayoffs(b, currentUser);
+  if (currentTab === "player_draft") return viewPlayerDraft(b, currentUser);
+  if (currentTab === "my_roster") return viewPlayerRoster(b, currentUser);
+  if (currentTab === "my_matchup") return viewPlayerMatchup(b, currentUser);
+  if (currentTab === "pool") return viewPool(b);
+}
+
+function switchTab(id) {
+  currentTab = id;
+  renderTabs();
+}
+
+function rollDraftPools() {
+  const ids = shuffle(getPlayers().map(p => p.id));
+  state.draftGroups[0].playerIds = ids.slice(0, 16);
+  state.draftGroups[1].playerIds = ids.slice(16, 32);
+  state.draftGroups.forEach(g => {
+    g.draftOrder = [...g.playerIds];
+    g.draftOrder.forEach((pid, i) => {
+      const m = getMeta(pid);
+      m.draftGroupId = g.id;
+      m.orderNo = i + 1;
+    });
+  });
+  state.draftRolled = true;
+  state.ordersRolled = false;
+  saveState(toast);
+  toast("32 players split into 2 Draft Pools (16/16).");
+  renderTabs();
+}
+
+function rollDraftOrders() {
+  state.draftGroups.forEach(g => {
+    g.draftOrder = shuffle(g.playerIds);
+    g.draftOrder.forEach((pid, i) => getMeta(pid).orderNo = i + 1);
+  });
+  state.ordersRolled = true;
+  saveState(toast);
+  toast("Snake order (1–16) rerolled separately.");
+  renderTabs();
+}
+
+function startDraft(gid) {
+  const g = state.draftGroups.find(x => x.id === gid);
+  g.draftStarted = true;
+  g.draftComplete = false;
+  g.pickIndex = findNextEligible(g, 0);
+  g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, g.pickIndex).playerId);
+  saveState(toast);
+  toast(`${g.name} draft live! First pick: 6 hrs.`);
+  renderTabs();
+}
+
+function skipTurn(gid) {
+  const g = state.draftGroups.find(x => x.id === gid);
+  const nxt = findNextEligible(g, g.pickIndex + 1);
+  if (nxt === -1) {
+    g.draftComplete = true;
+    g.deadline = null;
+    g.pickIndex = -1;
+  } else {
+    g.pickIndex = nxt;
+    g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+  }
+  saveState(toast);
+  toast("Turn skipped.");
+  renderTabs();
+}
+
+function rollBattleGroups() {
+  const ids = shuffle(getPlayers().map(p => p.id));
+  state.battleGroups.forEach((bg, i) => {
+    bg.playerIds = ids.slice(i * 8, (i + 1) * 8);
+    bg.playerIds.forEach(pid => getMeta(pid).battleGroupId = bg.id);
+  });
+  state.battleRolled = true;
+  saveState(toast);
+  toast("Rolled 4 Battle Groups (8/8/8/8).");
+  renderTabs();
+}
+
+function generateSeason() {
+  state.matchups = [];
+  state.battleGroups.forEach(bg => {
+    generateRoundRobin(bg.playerIds).forEach((pairs, w) => {
+      pairs.forEach(([p1, p2], i) => {
+        state.matchups.push({
+          id: `w${w+1}_g${bg.id}_m${i}`,
+          week: w + 1,
+          battleGroupId: bg.id,
+          p1, p2,
+          winner: null,
+          stolenMon: null,
+          stealCompleted: false
+        });
+      });
+    });
+  });
+  state.currentWeek = 1;
+  saveState(toast);
+  toast("7-week schedule generated for all 4 groups!");
+  renderTabs();
+}
+
+function setMatchWinner(mid, wid) {
+  const m = state.matchups.find(x => x.id === mid);
+  if (!m || m.winner) return;
+  m.winner = wid;
+  const lid = m.p1 === wid ? m.p2 : m.p1;
+  getMeta(wid).wins++;
+  getMeta(lid).losses++;
+  if (state.matchups.filter(x => x.week === state.currentWeek).every(x => x.winner) && state.currentWeek < TOTAL_WEEKS) {
+    state.currentWeek++;
+  }
+  saveState(toast);
+  toast("Result saved! Winner may now steal 1 Pokémon.");
+  renderTabs();
+}
+
+function reportMyMatch(mid, outcome) {
+  const pass = document.getElementById("repPass_" + mid)?.value;
+  if (pass !== currentUser.password) return toast("Incorrect password.");
+  const m = state.matchups.find(x => x.id === mid);
+  if (!m || m.winner) return toast("Result already recorded.");
+  const oppId = m.p1 === currentUser.id ? m.p2 : m.p1;
+  setMatchWinner(mid, outcome === "win" ? currentUser.id : oppId);
+}
+
+function generatePlayoffs() {
+  const playIn = [], qf = [];
+  state.battleGroups.forEach((bg, i) => {
+    const st = getGroupStandings(bg.id);
+    const pi = `pi_${i}`;
+    playIn.push({ id: pi, label: `${bg.name} #2 vs #3`, p1: st[1], p2: st[2], winner: null });
+    qf.push({ id: `qf_${i}`, label: `${bg.name} QF (#1 vs W)`, p1: st[0], p2: null, fromPlayIn: pi, winner: null });
+  });
+  state.playoffs = {
+    playIn, qf,
+    sf: [
+      { id: "sf_0", label: "Semifinal 1", p1: null, p2: null, fromA: "qf_0", fromB: "qf_1", winner: null },
+      { id: "sf_1", label: "Semifinal 2", p1: null, p2: null, fromA: "qf_2", fromB: "qf_3", winner: null }
+    ],
+    final: { id: "final", label: "Grand Final", p1: null, p2: null, winner: null },
+    champion: null
+  };
+  saveState(toast);
+  toast("Playoffs bracket launched!");
+  currentTab = "playoffs";
+  renderTabs();
+}
+
+function setPlayoffWinner(stage, mid, wid) {
+  const po = state.playoffs;
+  if (!po) return;
+  const match = stage === "final" ? po.final : po[stage].find(x => x.id === mid);
+  if (!match || match.winner || !match.p1 || !match.p2) return;
+  match.winner = wid;
+  if (stage === "playIn") {
+    const q = po.qf.find(x => x.fromPlayIn === mid);
+    if (q) q.p2 = wid;
+  } else if (stage === "qf") {
+    po.sf.forEach(s => {
+      if (s.fromA === mid) s.p1 = wid;
+      if (s.fromB === mid) s.p2 = wid;
+    });
+  } else if (stage === "sf") {
+    if (mid === "sf_0") po.final.p1 = wid;
+    if (mid === "sf_1") po.final.p2 = wid;
+  } else if (stage === "final") {
+    po.champion = wid;
+  }
+  saveState(toast);
+  toast(`${getUser(wid).username} advances!`);
+  renderTabs();
+}
+
+function adminReset() {
+  if (!confirm("Reset all league data?")) return;
+  setState(defaultState());
+  saveState(toast);
+  toast("League reset.");
+  renderTabs();
+}
+
+function openRosterModal(pid) {
+  const u = getUser(pid), m = getMeta(pid);
+  document.getElementById("modalTitle").textContent = `${u.username}'s Roster (${m.roster.length}/12 • ${m.pointsSpent}/100 pts)`;
+  document.getElementById("modalBody").innerHTML = `<div class="roster-grid">${Array.from({ length: ROSTER_SLOTS }, (_, i) =>
+    m.roster[i]
+      ? `<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span><div style="margin-top:6px;">${renderTypes(m.roster[i].types)}</div></div>`
+      : `<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`
+  ).join("")}</div>`;
+  document.getElementById("rosterModal").classList.remove("hidden");
+}
+
+function closeModal() {
+  document.getElementById("rosterModal").classList.add("hidden");
+}
+
+function previewPick() {
+  const mon = POKEMON_MAP[document.getElementById("pickName").value.trim().toLowerCase()];
+  document.getElementById("pickPreview").innerHTML = mon
+    ? `<div class="pick-preview">${spriteImg(mon.name,"sprite-lg")}<div><div class="display-font" style="font-weight:700;font-size:1.2rem;">${mon.name}</div><div style="margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span class="badge b-blue">${mon.points} pts</span>${renderTypes(mon.types)}</div></div></div>`
+    : "";
+}
+
+function submitPick() {
+  const name = document.getElementById("pickName").value.trim();
+  const pass = document.getElementById("pickPass").value;
+  if (pass !== currentUser.password) return toast("Incorrect password.");
+  const mon = POKEMON_MAP[name.toLowerCase()];
+  if (!mon) return toast("Pokémon not found.");
+  const m = getMeta(currentUser.id);
+  const g = state.draftGroups.find(x => x.id === m.draftGroupId);
+  if (m.roster.length >= MAX_PICK_MONS) return toast("Max 10 drafted Pokémon reached.");
+  if (m.pointsSpent + mon.points > BUDGET) return toast("Not enough budget left.");
+  if (getDraftedInPool(g.id).has(mon.name.toLowerCase())) return toast(`${mon.name} already drafted.`);
+  m.roster.push({ ...mon });
+  m.pointsSpent += mon.points;
+  const nxt = findNextEligible(g, g.pickIndex + 1);
+  if (nxt === -1) {
+    g.draftComplete = true;
+    g.deadline = null;
+    g.pickIndex = -1;
+  } else {
+    g.pickIndex = nxt;
+    g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+  }
+  saveState(toast);
+  toast(`Drafted ${mon.name} (${mon.points} pts)!`);
+  renderTabs();
+}
+
+function doSteal(mid, oppId) {
+  const name = document.getElementById("stSel_" + mid).value;
+  const pass = document.getElementById("stPass_" + mid).value;
+  if (pass !== currentUser.password) return toast("Incorrect password.");
+  const oppM = getMeta(oppId), myM = getMeta(currentUser.id);
+  const idx = oppM.roster.findIndex(r => r.name === name);
+  if (idx === -1) return toast("Pokémon not found.");
+  const [stolen] = oppM.roster.splice(idx, 1);
+  myM.roster.push(stolen);
+  const m = state.matchups.find(x => x.id === mid);
+  m.stealCompleted = true;
+  m.stolenMon = stolen.name;
+  saveState(toast);
+  toast(`Stole ${stolen.name}! Synced.`);
+  renderTabs();
+}
+
+// Expose handlers globally for inline HTML attributes
+Object.assign(window, {
+  setAuthMode, handleRegister, handleLogin, logout, switchTab,
+  rollDraftPools, rollDraftOrders, startDraft, skipTurn,
+  rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
+  generatePlayoffs, setPlayoffWinner, adminReset,
+  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows
+});
+
+updateRegCounter();
+initFirebase(() => {
+  updateRegCounter();
+  if (currentUser) {
+    const refreshed = state.users.find(u => u.id === currentUser.id);
+    if (refreshed) currentUser = refreshed;
+    renderTabs();
+  }
+});

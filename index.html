@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LIMITLESS DRAFT • 32-Player Pokémon Championship</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div class="bg-fx"></div>
+
+<!-- SINGLE LOGIN / REGISTER -->
+<div id="authScreen" class="auth-shell">
+  <div class="auth-card">
+    <div class="auth-brand">
+      <div class="auth-emblem">⚡</div>
+      <h1 class="display-font">LIMITLESS DRAFT</h1>
+      <p>32 Players • 16+16 Draft • 8×4 Battle • Top-12 Playoffs</p>
+      <div id="authSyncPill" class="sync-pill local" style="margin-top:10px;">⏳ Connecting to Firebase...</div>
+    </div>
+    <div class="auth-switch">
+      <button id="swLogin" class="active" onclick="setAuthMode('login')">Sign In</button>
+      <button id="swReg" onclick="setAuthMode('register')">Register Player</button>
+    </div>
+    <form id="loginForm" onsubmit="handleLogin(event)">
+      <div class="form-group">
+        <label>Username</label>
+        <input id="loginUser" placeholder="admin or player username" required autocomplete="username" />
+      </div>
+      <div class="form-group">
+        <label>Password</label>
+        <input id="loginPass" type="password" placeholder="••••••••" required autocomplete="current-password" />
+      </div>
+      <button type="submit" class="btn btn-block" style="margin-top:8px;">Enter Championship Portal</button>
+      <div class="auth-hint">Admin login: <code>admin</code> / <code>admin123</code></div>
+    </form>
+    <form id="regForm" class="hidden" onsubmit="handleRegister(event)">
+      <div class="form-group">
+        <label>Player Username</label>
+        <input id="regUser" placeholder="Choose unique username" required />
+      </div>
+      <div class="form-group">
+        <label>Password</label>
+        <input id="regPass" type="password" placeholder="Create password" required />
+      </div>
+      <button type="submit" class="btn btn-success btn-block" style="margin-top:8px;">Create Player Account</button>
+      <div class="auth-hint" id="regCounter">Slots filled: 0 / 32</div>
+    </form>
+  </div>
+</div>
+
+<!-- APP SHELL -->
+<div id="appScreen" class="hidden">
+  <header class="topbar">
+    <div class="brand-inline">
+      <div class="dot">⚡</div>
+      <div>
+        <div class="brand-title display-font">LIMITLESS DRAFT</div>
+        <div class="brand-sub">32-Player Championship Series</div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+      <span id="navSyncPill" class="sync-pill local">LOCAL</span>
+      <div class="user-chip">
+        <span id="roleBadge" class="badge b-blue">PLAYER</span>
+        <strong id="navUsername">-</strong>
+      </div>
+      <button class="btn btn-secondary btn-sm" onclick="logout()">Sign Out</button>
+    </div>
+  </header>
+  <main class="layout">
+    <div id="navTabs" class="nav-tabs"></div>
+    <div id="tabBody"></div>
+  </main>
+</div>
+
+<!-- MODAL -->
+<div id="rosterModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeModal()">
+  <div class="modal">
+    <div class="card-header">
+      <h2 id="modalTitle">Player Roster</h2>
+      <button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button>
+    </div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
