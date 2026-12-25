@@ -1,10 +1,20 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getFirestore, doc, onSnapshot, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { firebaseConfig, LEAGUE_DOC_PATH, STORAGE_KEY, MAX_PICK_MONS, BUDGET, FIRST_PICK_MS, LATER_PICK_MS } from "./config.js";
+import { getAuth, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {
+  firebaseConfig,
+  LEAGUE_DOC_PATH,
+  ADMIN_UID,
+  STORAGE_KEY,
+  MAX_PICK_MONS,
+  BUDGET,
+  FIRST_PICK_MS,
+  LATER_PICK_MS
+} from "./config.js?v=4";
 
 export function defaultState() {
   return {
-    users: [{ id: "admin", username: "admin", password: "admin123", role: "admin" }],
+    users: [], // Admin is authenticated via Firebase Auth, NOT stored here
     draftGroups: [
       { id: 1, name: "Draft Pool A", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null },
       { id: 2, name: "Draft Pool B", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null }
@@ -28,6 +38,7 @@ export function defaultState() {
 export let state = loadLocalState();
 let leagueDocRef = null;
 let firebaseConnected = false;
+let auth = null;
 
 function loadLocalState() {
   try {
@@ -64,6 +75,26 @@ export async function saveState(onError) {
   }
 }
 
+export async function loginAdminWithFirebase(email, password) {
+  if (!auth) throw new Error("Firebase Auth not initialized.");
+  const cred = await signInWithEmailAndPassword(auth, email, password);
+  if (cred.user.uid !== ADMIN_UID) {
+    await signOut(auth);
+    throw new Error("Unauthorized account.");
+  }
+  return { id: cred.user.uid, username: "Admin", role: "admin" };
+}
+
+export async function logoutFirebase() {
+  if (auth) {
+    try {
+      await signOut(auth);
+    } catch (err) {
+      console.warn("Sign out error:", err);
+    }
+  }
+}
+
 export function initFirebase(onSync) {
   const isConfigured = firebaseConfig.apiKey && !firebaseConfig.apiKey.startsWith("YOUR_");
   if (!isConfigured) {
@@ -73,6 +104,7 @@ export function initFirebase(onSync) {
   try {
     const app = initializeApp(firebaseConfig);
     const db = getFirestore(app);
+    auth = getAuth(app);
     leagueDocRef = doc(db, ...LEAGUE_DOC_PATH);
     onSnapshot(
       leagueDocRef,
@@ -81,7 +113,10 @@ export function initFirebase(onSync) {
           state = snap.data();
           localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
         } else {
-          setDoc(leagueDocRef, state);
+          // Only write initial doc if signed in as admin (rules block unauthenticated writes)
+          if (auth.currentUser && auth.currentUser.uid === ADMIN_UID) {
+            setDoc(leagueDocRef, state);
+          }
         }
         updateSyncBadges(true, "● Firebase Live");
         if (onSync) onSync();

@@ -1,11 +1,19 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, ROSTER_SLOTS } from "./config.js";
+import {
+  MAX_PLAYERS,
+  TOTAL_WEEKS,
+  BUDGET,
+  MAX_PICK_MONS,
+  ROSTER_SLOTS,
+  ADMIN_EMAIL
+} from "./config.js?v=4";
 import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js";
 import {
   state, defaultState, setState, saveState, initFirebase,
+  loginAdminWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js";
+} from "./state.js?v=4";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
@@ -41,6 +49,7 @@ function handleRegister(e) {
   e.preventDefault();
   const u = document.getElementById("regUser").value.trim();
   const p = document.getElementById("regPass").value;
+  if (u.toLowerCase() === ADMIN_EMAIL.toLowerCase()) return toast("That email is reserved.");
   if (getPlayers().length >= MAX_PLAYERS) return toast("All 32 slots are full.");
   if (state.users.some(x => x.username.toLowerCase() === u.toLowerCase())) return toast("Username already taken.");
   const id = "p_" + Date.now() + "_" + Math.floor(Math.random() * 999);
@@ -53,12 +62,7 @@ function handleRegister(e) {
   setAuthMode("login");
 }
 
-function handleLogin(e) {
-  e.preventDefault();
-  const u = document.getElementById("loginUser").value.trim();
-  const p = document.getElementById("loginPass").value;
-  const user = state.users.find(x => x.username.toLowerCase() === u.toLowerCase() && x.password === p);
-  if (!user) return toast("Invalid username or password.");
+function finishLogin(user) {
   currentUser = user;
   document.getElementById("authScreen").classList.add("hidden");
   document.getElementById("appScreen").classList.remove("hidden");
@@ -76,7 +80,32 @@ function handleLogin(e) {
   }, 1000);
 }
 
-function logout() {
+async function handleLogin(e) {
+  e.preventDefault();
+  const u = document.getElementById("loginUser").value.trim();
+  const p = document.getElementById("loginPass").value;
+
+  // 1. Admin Login via Firebase Auth (password is NEVER in code)
+  if (u.includes("@")) {
+    try {
+      const adminUser = await loginAdminWithFirebase(u, p);
+      finishLogin(adminUser);
+      toast("Signed in as Admin.");
+      return;
+    } catch (err) {
+      console.error("Admin login error:", err);
+      return toast("Invalid admin email or password.");
+    }
+  }
+
+  // 2. Player Login against Firestore state
+  const user = state.users.find(x => x.username.toLowerCase() === u.toLowerCase() && x.password === p);
+  if (!user) return toast("Invalid username or password.");
+  finishLogin(user);
+}
+
+async function logout() {
+  await logoutFirebase();
   currentUser = null;
   if (tickTimer) clearInterval(tickTimer);
   document.getElementById("appScreen").classList.add("hidden");
@@ -374,9 +403,9 @@ Object.assign(window, {
 updateRegCounter();
 initFirebase(() => {
   updateRegCounter();
-  if (currentUser) {
+  if (currentUser && currentUser.role !== "admin") {
     const refreshed = state.users.find(u => u.id === currentUser.id);
     if (refreshed) currentUser = refreshed;
-    renderTabs();
   }
+  if (currentUser) renderTabs();
 });

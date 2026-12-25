@@ -8,6 +8,9 @@ export const firebaseConfig = {
 };
 
 export const LEAGUE_DOC_PATH = ["draft", "limitless_s1"];
+export const ADMIN_UID = "sSSToKsDWATHw6LyiVI0nPKByKQ2";
+export const ADMIN_EMAIL = "villa@draft.com";
+
 export const STORAGE_KEY = "limitless_draft_league_fb_v5";
 
 export const MAX_PLAYERS = 32;
