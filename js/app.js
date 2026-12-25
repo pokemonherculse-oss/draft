@@ -5,7 +5,7 @@ import {
   MAX_PICK_MONS,
   ROSTER_SLOTS,
   ADMIN_EMAIL
-} from "./config.js?v=4";
+} from "./config.js?v=5";
 import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js";
 import {
   state, defaultState, setState, saveState, initFirebase,
@@ -13,7 +13,7 @@ import {
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=4";
+} from "./state.js?v=5";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
