@@ -221,24 +221,16 @@ function switchTab(id) {
 }
 
 async function rollDraftPools() {
-  if (!(await requireAdminPassword("roll draft pools"))) return;
-  const ids = shuffle(getPlayers().map(p => p.id));
-  if (ids.length < 2) return toast("Need at least 2 players to roll draft pools.");
-  const mid = Math.ceil(ids.length / 2);
-  state.draftGroups[0].playerIds = ids.slice(0, mid);
-  state.draftGroups[1].playerIds = ids.slice(mid);
-  state.draftGroups.forEach(g => {
-    g.draftOrder = [...g.playerIds];
-    g.draftOrder.forEach((pid, i) => {
-      const m = getMeta(pid);
-      m.draftGroupId = g.id;
-      m.orderNo = i + 1;
-    });
-  });
+  if (!(await requireAdminPassword("assign unassigned players to draft pools"))) return;
+  const unassigned = shuffle(getPlayers().filter(p => !getMeta(p.id).draftGroupId).map(p => p.id));
+  if (unassigned.length === 0) {
+    return toast("All current players are already assigned. Existing groups were NOT changed.");
+  }
+  unassigned.forEach(pid => _assignPlayerToBalancedPool(pid));
   state.draftRolled = true;
   state.ordersRolled = true;
   renderTabs();
-  toast(`${ids.length} players split randomly into Draft Pool A (${state.draftGroups[0].playerIds.length}) & Draft Pool B (${state.draftGroups[1].playerIds.length}).`);
+  toast(`Assigned ${unassigned.length} new player(s) randomly. Existing players stayed in their same pools!`);
   saveState(toast);
 }
 
@@ -475,7 +467,7 @@ Object.assign(window, {
   setAuthMode, handleRegister, handleLogin, logout, switchTab,
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
-  generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft,
+  generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
   openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows
 });
 
@@ -725,5 +717,48 @@ async function adminAddSingleToDraft(pid) {
   state.ordersRolled = true;
   renderTabs();
   toast(`Added "${u.username}" randomly to ${target.name} (#${getMeta(pid).orderNo}).`);
+  saveState(toast);
+}
+
+async function adminRemoveFromDraft(pid) {
+  if (!(await requireAdminPassword("remove player from draft"))) return;
+  const u = getUser(pid);
+  if (!u) return toast("Player not found.");
+  const m = getMeta(pid);
+  if (!m.draftGroupId) return toast(`${u.username} is not in a draft pool.`);
+  if (!confirm(`Remove "${u.username}" from their Draft Pool? (They will stay registered and can be added again later.)`)) return;
+
+  state.draftGroups.forEach(g => {
+    g.playerIds = g.playerIds.filter(id => id !== pid);
+    g.draftOrder = g.draftOrder.filter(id => id !== pid);
+    g.draftOrder.forEach((id, idx) => {
+      getMeta(id).orderNo = idx + 1;
+    });
+  });
+  m.draftGroupId = null;
+  m.orderNo = null;
+  renderTabs();
+  toast(`Removed "${u.username}" from draft pool.`);
+  saveState(toast);
+}
+
+async function adminRemoveFromPlayoff(stage, mid, pid) {
+  if (!(await requireAdminPassword(`remove player from ${stage}`))) return;
+  const po = state.playoffs;
+  if (!po) return;
+  const match = stage === "final" ? po.final : po[stage].find(x => x.id === mid);
+  if (!match) return;
+  const u = getUser(pid);
+  const name = u ? u.username : "Player";
+  if (!confirm(`Remove "${name}" from ${match.label}?`)) return;
+
+  if (match.p1 === pid) match.p1 = null;
+  if (match.p2 === pid) match.p2 = null;
+  if (match.winner === pid) {
+    match.winner = null;
+    if (stage === "final" && po.champion === pid) po.champion = null;
+  }
+  renderTabs();
+  toast(`Removed "${name}" from ${match.label}.`);
   saveState(toast);
 }

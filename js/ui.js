@@ -22,7 +22,7 @@ export function viewAdmin(el) {
         <button class="btn btn-danger btn-sm" onclick="adminReset()">Reset League</button>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        <button class="btn btn-warning" ${ps.length>=2?'':'disabled'} onclick="rollDraftPools()">1. Roll All Players → 2 Pools</button>
+        <button class="btn btn-warning" ${unassignedCount>0?'':'disabled'} onclick="rollDraftPools()">1. Assign Unassigned → 2 Pools (${unassignedCount})</button>
         <button class="btn btn-success" ${unassignedCount>0?'':'disabled'} onclick="adminBulkAssignToDraft()">+ Bulk Add Unassigned (${unassignedCount})</button>
         <button class="btn btn-purple" ${state.draftRolled?'':'disabled'} onclick="rollDraftOrders()">2. Reroll Snake Order</button>
       </div>
@@ -58,7 +58,7 @@ export function viewAdmin(el) {
         <thead><tr><th>#</th><th>Player</th><th>Draft Pool</th><th>Order</th><th>Battle Group</th><th>Mons</th><th>Budget</th><th>Record</th><th>Action</th></tr></thead>
         <tbody>${ps.map((p,i) => {
           const m = getMeta(p.id);
-          return `<tr><td style="color:var(--text-dim);">${i+1}</td><td><strong>${p.username}</strong></td><td>${m.draftGroupId?state.draftGroups.find(x=>x.id===m.draftGroupId).name:'-'}</td><td>${m.orderNo?'#'+m.orderNo:'-'}</td><td><span class="badge b-blue">${m.battleGroupId?state.battleGroups.find(x=>x.id===m.battleGroupId).name:'-'}</span></td><td>${m.roster.length}/12</td><td class="mono">${m.pointsSpent}/100</td><td class="mono">${m.wins}W–${m.losses}L</td><td><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${p.id}')">View Mons</button>${!m.draftGroupId?`<button class="btn btn-success btn-sm" onclick="adminAddSingleToDraft('${p.id}')">+ Draft</button>`:''}<button class="btn btn-warning btn-sm" onclick="adminRenameUser('${p.id}')">Rename</button><button class="btn btn-purple btn-sm" onclick="adminChangePassword('${p.id}')">Password</button><button class="btn btn-danger btn-sm" onclick="adminRemoveUser('${p.id}')">Remove</button></div></td></tr>`;
+          return `<tr><td style="color:var(--text-dim);">${i+1}</td><td><strong>${p.username}</strong></td><td>${m.draftGroupId?state.draftGroups.find(x=>x.id===m.draftGroupId).name:'-'}</td><td>${m.orderNo?'#'+m.orderNo:'-'}</td><td><span class="badge b-blue">${m.battleGroupId?state.battleGroups.find(x=>x.id===m.battleGroupId).name:'-'}</span></td><td>${m.roster.length}/12</td><td class="mono">${m.pointsSpent}/100</td><td class="mono">${m.wins}W–${m.losses}L</td><td><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${p.id}')">View Mons</button>${!m.draftGroupId?`<button class="btn btn-success btn-sm" onclick="adminAddSingleToDraft('${p.id}')">+ Draft</button>`:`<button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${p.id}')">- Draft</button>`}<button class="btn btn-warning btn-sm" onclick="adminRenameUser('${p.id}')">Rename</button><button class="btn btn-purple btn-sm" onclick="adminChangePassword('${p.id}')">Password</button><button class="btn btn-danger btn-sm" onclick="adminRemoveUser('${p.id}')">Remove</button></div></td></tr>`;
         }).join("") || `<tr><td colspan="9" style="text-align:center;color:var(--text-dim);padding:24px;">No players registered yet.</td></tr>`}</tbody>
       </table></div>
     </div>`;
@@ -113,8 +113,13 @@ export function viewWeeks(el) {
 }
 
 function renderMatchBox(m, stage, currentUser) {
-  const isAdmin = currentUser.role === "admin", u1 = m.p1 ? getUser(m.p1).username : "TBD", u2 = m.p2 ? getUser(m.p2).username : "Play-In Winner", ok = isAdmin && m.p1 && m.p2 && !m.winner;
-  return `<div class="match-card ${stage==='final'?'champ':''}"><div class="match-label">${m.label}</div><div class="match-team ${m.winner===m.p1&&m.p1?'win':!m.p1?'tbd':''}"><span>${u1}</span>${ok?`<button class="btn btn-sm btn-success" onclick="setPlayoffWinner('${stage}','${m.id}','${m.p1}')">Win</button>`:""}</div><div class="match-team ${m.winner===m.p2&&m.p2?'win':!m.p2?'tbd':''}"><span>${u2}</span>${ok?`<button class="btn btn-sm btn-success" onclick="setPlayoffWinner('${stage}','${m.id}','${m.p2}')">Win</button>`:""}</div></div>`;
+  const isAdmin = currentUser.role === "admin";
+  const u1Obj = m.p1 ? getUser(m.p1) : null;
+  const u2Obj = m.p2 ? getUser(m.p2) : null;
+  const u1 = u1Obj ? u1Obj.username : "TBD";
+  const u2 = u2Obj ? u2Obj.username : (stage === "qf" ? "Play-In Winner" : "TBD");
+  const ok = isAdmin && m.p1 && m.p2 && !m.winner;
+  return `<div class="match-card ${stage==='final'?'champ':''}"><div class="match-label">${m.label}</div><div class="match-team ${m.winner===m.p1&&m.p1?'win':!m.p1?'tbd':''}"><span>${u1}</span><div style="display:flex;gap:4px;">${ok?`<button class="btn btn-sm btn-success" onclick="setPlayoffWinner('${stage}','${m.id}','${m.p1}')">Win</button>`:""}${isAdmin&&m.p1?`<button class="btn btn-sm btn-danger" title="Remove from ${stage}" onclick="adminRemoveFromPlayoff('${stage}','${m.id}','${m.p1}')">×</button>`:""}</div></div><div class="match-team ${m.winner===m.p2&&m.p2?'win':!m.p2?'tbd':''}"><span>${u2}</span><div style="display:flex;gap:4px;">${ok?`<button class="btn btn-sm btn-success" onclick="setPlayoffWinner('${stage}','${m.id}','${m.p2}')">Win</button>`:""}${isAdmin&&m.p2?`<button class="btn btn-sm btn-danger" title="Remove from ${stage}" onclick="adminRemoveFromPlayoff('${stage}','${m.id}','${m.p2}')">×</button>`:""}</div></div></div>`;
 }
 
 export function viewPlayoffs(el, currentUser) {
