@@ -1,16 +1,23 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getFirestore, doc, onSnapshot, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {
+  getAuth,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   firebaseConfig,
   LEAGUE_DOC_PATH,
   ADMIN_UID,
+  PLAYER_EMAIL_DOMAIN,
   STORAGE_KEY,
   MAX_PICK_MONS,
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=6";
+} from "./config.js?v=7";
 
 export function defaultState() {
   return {
@@ -63,6 +70,11 @@ export function updateSyncBadges(connected, label) {
   });
 }
 
+export function usernameToPlayerEmail(username) {
+  const safe = username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, "");
+  return `${safe || "player"}@${PLAYER_EMAIL_DOMAIN}`;
+}
+
 export async function saveState(onError) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   if (firebaseConnected && leagueDocRef) {
@@ -77,6 +89,20 @@ export async function saveState(onError) {
     }
   }
   return false;
+}
+
+export async function registerPlayerWithFirebase(username, password) {
+  if (!auth) throw new Error("Firebase Auth not initialized.");
+  const email = usernameToPlayerEmail(username);
+  const cred = await createUserWithEmailAndPassword(auth, email, password);
+  return cred.user;
+}
+
+export async function loginPlayerWithFirebase(username, password) {
+  if (!auth) throw new Error("Firebase Auth not initialized.");
+  const email = usernameToPlayerEmail(username);
+  const cred = await signInWithEmailAndPassword(auth, email, password);
+  return cred.user;
 }
 
 export async function loginAdminWithFirebase(email, password) {
@@ -111,10 +137,14 @@ export function initFirebase(onSync, onAuthRestore) {
     auth = getAuth(app);
     leagueDocRef = doc(db, ...LEAGUE_DOC_PATH);
 
-    // Restore admin session automatically across page refreshes
+    // Restore admin or player session automatically across refreshes
     onAuthStateChanged(auth, (user) => {
-      if (user && user.uid === ADMIN_UID && onAuthRestore) {
+      if (!user || !onAuthRestore) return;
+      if (user.uid === ADMIN_UID) {
         onAuthRestore({ id: user.uid, username: "Admin", role: "admin" });
+      } else {
+        const matched = state.users.find(u => u.authUid === user.uid || u.id === user.uid);
+        if (matched) onAuthRestore(matched);
       }
     });
 

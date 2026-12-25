@@ -6,15 +6,15 @@ import {
   ROSTER_SLOTS,
   ADMIN_EMAIL,
   SESSION_KEY
-} from "./config.js?v=6";
+} from "./config.js?v=7";
 import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js";
 import {
   state, defaultState, setState, saveState, initFirebase,
-  loginAdminWithFirebase, logoutFirebase,
+  loginAdminWithFirebase, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=6";
+} from "./state.js?v=7";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
@@ -46,21 +46,35 @@ function setAuthMode(mode) {
   updateRegCounter();
 }
 
-function handleRegister(e) {
+async function handleRegister(e) {
   e.preventDefault();
   const u = document.getElementById("regUser").value.trim();
   const p = document.getElementById("regPass").value;
-  if (u.toLowerCase() === ADMIN_EMAIL.toLowerCase()) return toast("That email is reserved.");
+  const lower = u.toLowerCase();
+  if (lower === ADMIN_EMAIL.toLowerCase() || lower === "admin" || lower === "villadraft") {
+    return toast("That username is reserved.");
+  }
+  if (p.length < 6) return toast("Password must be at least 6 characters.");
   if (getPlayers().length >= MAX_PLAYERS) return toast("All 32 slots are full.");
-  if (state.users.some(x => x.username.toLowerCase() === u.toLowerCase())) return toast("Username already taken.");
-  const id = "p_" + Date.now() + "_" + Math.floor(Math.random() * 999);
-  state.users.push({ id, username: u, password: p, role: "player" });
-  getMeta(id);
-  saveState(toast);
-  e.target.reset();
-  updateRegCounter();
-  toast(`Registered "${u}" (${getPlayers().length}/32).`);
-  setAuthMode("login");
+  if (state.users.some(x => x.username.toLowerCase() === lower)) return toast("Username already taken.");
+
+  try {
+    const fbUser = await registerPlayerWithFirebase(u, p);
+    const id = fbUser.uid;
+    state.users.push({ id, authUid: fbUser.uid, username: u, role: "player" });
+    getMeta(id);
+    const ok = await saveState(toast);
+    e.target.reset();
+    updateRegCounter();
+    if (ok) {
+      toast(`Registered & synced "${u}" (${getPlayers().length}/32)!`);
+    }
+    finishLogin({ id, authUid: fbUser.uid, username: u, role: "player" });
+  } catch (err) {
+    console.error("Register error:", err);
+    const msg = err?.code ? `Registration failed (${err.code})` : (err?.message || "Registration failed.");
+    toast(msg);
+  }
 }
 
 function saveSession(user) {
@@ -120,10 +134,32 @@ async function handleLogin(e) {
     }
   }
 
-  // 2. Player Login against Firestore/cached state
-  const user = state.users.find(x => x.username.toLowerCase() === lower && x.password === p);
-  if (!user) return toast("Invalid username or password.");
-  finishLogin(user);
+  // 2. Player Login via Firebase Auth (fallback to legacy local password if account existed before Auth)
+  try {
+    const fbUser = await loginPlayerWithFirebase(u, p);
+    const existing = state.users.find(x => x.authUid === fbUser.uid || x.id === fbUser.uid || x.username.toLowerCase() === lower);
+    if (existing) {
+      finishLogin(existing);
+      toast(`Welcome back, ${existing.username}!`);
+    } else {
+      const recovered = { id: fbUser.uid, authUid: fbUser.uid, username: u, role: "player" };
+      state.users.push(recovered);
+      getMeta(fbUser.uid);
+      await saveState(toast);
+      finishLogin(recovered);
+      toast(`Signed in as ${u}.`);
+    }
+  } catch (err) {
+    // Fallback for any player created before Firebase Auth migration
+    const legacy = state.users.find(x => x.username.toLowerCase() === lower && x.password && x.password === p);
+    if (legacy) {
+      finishLogin(legacy);
+      return;
+    }
+    console.error("Player login error:", err);
+    const msg = err?.code ? `Login failed (${err.code})` : "Invalid username or password.";
+    return toast(msg);
+  }
 }
 
 async function logout() {
@@ -285,7 +321,7 @@ function setMatchWinner(mid, wid) {
 
 function reportMyMatch(mid, outcome) {
   const pass = document.getElementById("repPass_" + mid)?.value;
-  if (pass !== currentUser.password) return toast("Incorrect password.");
+  if (currentUser.password && pass !== currentUser.password) return toast("Incorrect password.");
   const m = state.matchups.find(x => x.id === mid);
   if (!m || m.winner) return toast("Result already recorded.");
   const oppId = m.p1 === currentUser.id ? m.p2 : m.p1;
@@ -373,7 +409,7 @@ function previewPick() {
 function submitPick() {
   const name = document.getElementById("pickName").value.trim();
   const pass = document.getElementById("pickPass").value;
-  if (pass !== currentUser.password) return toast("Incorrect password.");
+  if (currentUser.password && pass !== currentUser.password) return toast("Incorrect password.");
   const mon = POKEMON_MAP[name.toLowerCase()];
   if (!mon) return toast("Pokémon not found.");
   const m = getMeta(currentUser.id);
@@ -400,7 +436,7 @@ function submitPick() {
 function doSteal(mid, oppId) {
   const name = document.getElementById("stSel_" + mid).value;
   const pass = document.getElementById("stPass_" + mid).value;
-  if (pass !== currentUser.password) return toast("Incorrect password.");
+  if (currentUser.password && pass !== currentUser.password) return toast("Incorrect password.");
   const oppM = getMeta(oppId), myM = getMeta(currentUser.id);
   const idx = oppM.roster.findIndex(r => r.name === name);
   if (idx === -1) return toast("Pokémon not found.");
