@@ -8,7 +8,7 @@ export const firebaseConfig = {
 };
 
 export const LEAGUE_DOC_PATH = ["draft", "limitless_s1"];
-export const ADMIN_UID = "sSSToKsDWATHw6LyiVI0nPKByKQ2";
+export const ADMIN_UID = "QWSSPlbFlYhxSzd4Y3yspejZzrd2";
 export const ADMIN_EMAIL = "villa@draft.com";
 export const PLAYER_EMAIL_DOMAIN = "player.limitlessdraft.com";
 

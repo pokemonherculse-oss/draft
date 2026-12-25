@@ -275,3 +275,17 @@ export async function verifyAdminPassword(password) {
   await signInWithEmailAndPassword(auth, email, password);
   return true;
 }
+
+export async function verifyCurrentAuthUser() {
+  if (!auth || !auth.currentUser) return { ok: true, skipped: true };
+  try {
+    await auth.currentUser.reload();
+    return { ok: true };
+  } catch (err) {
+    const code = err?.code || "";
+    if (code === "auth/user-not-found" || code === "auth/user-disabled" || code === "auth/invalid-user-token") {
+      return { ok: false, uid: auth.currentUser.uid, code };
+    }
+    return { ok: true, error: code };
+  }
+}

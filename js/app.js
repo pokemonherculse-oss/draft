@@ -10,7 +10,7 @@ import {
 import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js";
 import {
   state, defaultState, setState, saveState, initFirebase,
-  loginAdminWithFirebase, verifyAdminPassword, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
+  loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
@@ -95,6 +95,7 @@ function loadSession() {
 }
 
 function finishLogin(user, silent = false) {
+  localStorage.setItem("limitless_last_activity", String(Date.now()));
   currentUser = user;
   saveSession(user);
   document.getElementById("authScreen").classList.add("hidden");
@@ -613,3 +614,56 @@ async function adminAddPlayer() {
   renderTabs();
   toast(`Added player "${trimmed}" (${getPlayers().length}/32).`);
 }
+
+// --- 10-MINUTE AUTO-LOGOUT & DELETED-FIREBASE-USER CHECK ---
+const IDLE_LIMIT_MS = 10 * 60 * 1000; // 10 minutes
+const ACTIVITY_KEY = "limitless_last_activity";
+
+function touchActivity() {
+  if (currentUser) {
+    localStorage.setItem(ACTIVITY_KEY, String(Date.now()));
+  }
+}
+
+["click", "keydown", "mousemove", "touchstart", "scroll"].forEach(evt => {
+  window.addEventListener(evt, touchActivity, { passive: true });
+});
+
+async function enforceSessionHealth() {
+  if (!currentUser) return;
+
+  // 1. 10-minute inactivity / away logout
+  const lastTs = Number(localStorage.getItem(ACTIVITY_KEY) || Date.now());
+  if (Date.now() - lastTs >= IDLE_LIMIT_MS) {
+    localStorage.removeItem(ACTIVITY_KEY);
+    await logout();
+    toast("Logged out after 10 minutes of inactivity.");
+    return;
+  }
+
+  // 2. If deleted in Firebase Auth, erase from website state & force logout
+  const check = await verifyCurrentAuthUser();
+  if (!check.ok && check.uid) {
+    const uid = check.uid;
+    if (!Array.isArray(state.blockedUids)) state.blockedUids = [];
+    if (!state.blockedUids.includes(uid)) state.blockedUids.push(uid);
+    state.users = state.users.filter(u => u.authUid !== uid && u.id !== uid);
+    state.draftGroups.forEach(g => {
+      g.playerIds = g.playerIds.filter(id => id !== uid);
+      g.draftOrder = g.draftOrder.filter(id => id !== uid);
+    });
+    state.battleGroups.forEach(bg => {
+      bg.playerIds = bg.playerIds.filter(id => id !== uid);
+    });
+    delete state.playersMeta[uid];
+    await saveState();
+    localStorage.removeItem(ACTIVITY_KEY);
+    await logout();
+    toast("Your account was deleted and removed from the league.");
+  }
+}
+
+setInterval(enforceSessionHealth, 30 * 1000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") enforceSessionHealth();
+});
