@@ -7,7 +7,7 @@ import {
   ADMIN_EMAIL,
   SESSION_KEY
 } from "./config.js?v=10";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=10";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
@@ -19,7 +19,7 @@ import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows
-} from "./ui.js";
+} from "./ui.js?v=10";
 
 let currentUser = null;
 let currentTab = "";
