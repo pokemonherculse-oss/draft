@@ -205,7 +205,7 @@ function renderTabs() {
   ).join("");
   const b = document.getElementById("tabBody");
   if (currentTab === "admin") return viewAdmin(b);
-  if (currentTab === "draft_boards") return viewDraftBoards(b);
+  if (currentTab === "draft_boards") return viewDraftBoards(b, currentUser);
   if (currentTab === "leaderboard") return viewLeaderboards(b, currentUser);
   if (currentTab === "weeks") return viewWeeks(b);
   if (currentTab === "playoffs") return viewPlayoffs(b, currentUser);
@@ -241,9 +241,9 @@ async function rollDraftOrders() {
     g.draftOrder.forEach((pid, i) => getMeta(pid).orderNo = i + 1);
   });
   state.ordersRolled = true;
-  saveState(toast);
-  toast("Snake order (1–16) rerolled separately.");
   renderTabs();
+  toast("Snake order rerolled!");
+  saveState(toast);
 }
 
 async function startDraft(gid) {
@@ -253,9 +253,9 @@ async function startDraft(gid) {
   g.draftComplete = false;
   g.pickIndex = findNextEligible(g, 0);
   g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, g.pickIndex).playerId);
-  saveState(toast);
-  toast(`${g.name} draft live! First pick: 6 hrs.`);
   renderTabs();
+  toast(`${g.name} draft live! First pick: 6 hrs.`);
+  saveState(toast);
 }
 
 async function skipTurn(gid) {
@@ -283,9 +283,9 @@ async function rollBattleGroups() {
     bg.playerIds.forEach(pid => getMeta(pid).battleGroupId = bg.id);
   });
   state.battleRolled = true;
-  saveState(toast);
-  toast("Rolled 4 Battle Groups (8/8/8/8).");
   renderTabs();
+  toast("Rolled 4 Battle Groups (8/8/8/8).");
+  saveState(toast);
 }
 
 async function generateSeason() {
@@ -355,10 +355,10 @@ async function generatePlayoffs() {
     final: { id: "final", label: "Grand Final", p1: null, p2: null, winner: null },
     champion: null
   };
-  saveState(toast);
-  toast("Playoffs bracket launched!");
   currentTab = "playoffs";
   renderTabs();
+  toast("Playoffs bracket launched!");
+  saveState(toast);
 }
 
 async function setPlayoffWinner(stage, mid, wid) {
@@ -382,18 +382,39 @@ async function setPlayoffWinner(stage, mid, wid) {
   } else if (stage === "final") {
     po.champion = wid;
   }
-  saveState(toast);
-  toast(`${getUser(wid).username} advances!`);
   renderTabs();
+  toast(`${getUser(wid).username} advances!`);
+  saveState(toast);
 }
 
 async function adminReset() {
-  if (!(await requireAdminPassword("RESET THE ENTIRE LEAGUE"))) return;
-  if (!confirm("Reset all league data?")) return;
-  setState(defaultState());
-  saveState(toast);
-  toast("League reset.");
+  if (!(await requireAdminPassword("reset the draft (keep all registered players)"))) return;
+  if (!confirm("Reset Draft Pools, Orders, Rosters, Battle Groups, and Playoffs?\n\nAll registered players will STAY in your player list.")) return;
+  state.draftGroups = [
+    { id: 1, name: "Draft Pool A", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null },
+    { id: 2, name: "Draft Pool B", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null }
+  ];
+  state.battleGroups = [
+    { id: 1, name: "Group A", playerIds: [] },
+    { id: 2, name: "Group B", playerIds: [] },
+    { id: 3, name: "Group C", playerIds: [] },
+    { id: 4, name: "Group D", playerIds: [] }
+  ];
+  state.draftRolled = false;
+  state.ordersRolled = false;
+  state.battleRolled = false;
+  state.currentWeek = 0;
+  state.matchups = [];
+  state.playoffs = null;
+  state.playersMeta = {};
+  state.users.forEach(u => {
+    if (u.role === "player") {
+      state.playersMeta[u.id] = { draftGroupId: null, orderNo: null, battleGroupId: null, pointsSpent: 0, roster: [], wins: 0, losses: 0 };
+    }
+  });
   renderTabs();
+  toast("Draft reset! All registered players were kept.");
+  saveState(toast);
 }
 
 function openRosterModal(pid) {

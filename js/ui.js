@@ -19,7 +19,7 @@ export function viewAdmin(el) {
     <div class="card">
       <div class="card-header">
         <div><h2>Phase 1 — Draft Pools (16 + 16)</h2><div class="card-sub">Wait for all 32 real players to register, split into 2 pools (16 each), then reroll snake order (1–16).</div></div>
-        <button class="btn btn-danger btn-sm" onclick="adminReset()">Reset League</button>
+        <button class="btn btn-danger btn-sm" onclick="adminReset()">Reset Draft (Keep Players)</button>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
         <button class="btn btn-warning" ${unassignedCount>0?'':'disabled'} onclick="rollDraftPools()">1. Assign Unassigned → 2 Pools (${unassignedCount})</button>
@@ -64,16 +64,19 @@ export function viewAdmin(el) {
     </div>`;
 }
 
-export function viewDraftBoards(el) {
+export function viewDraftBoards(el, currentUser) {
+  const isAdmin = currentUser && currentUser.role === "admin";
   el.innerHTML = `<div class="grid-2">${state.draftGroups.map(g => {
-    const turn = g.draftStarted && !g.draftComplete ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
+    const validOrder = (g.draftOrder || []).filter(pid => !!getUser(pid));
+    const turn = g.draftStarted && !g.draftComplete ? getSnakeTurn(validOrder, g.pickIndex) : null;
+    const turnUser = turn ? getUser(turn.playerId) : null;
     return `<div class="card">
-      <div class="card-header"><h2>${g.name}</h2><span class="badge b-blue">Snake 1–16</span></div>
-      ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • On the clock</div><div style="font-size:1.2rem;font-weight:800;">${getUser(turn.playerId).username}</div></div><div class="timer-clock" data-deadline="${g.deadline}">${fmtTime(g.deadline-Date.now())}</div></div>`:""}
-      <div class="table-wrap"><table><thead><tr><th>#</th><th>Player</th><th>Pts</th><th>Drafted</th></tr></thead><tbody>${g.draftOrder.map((pid,i)=>{
+      <div class="card-header"><h2>${g.name} (${validOrder.length})</h2><span class="badge b-blue">Snake Order</span></div>
+      ${turn && turnUser?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • On the clock</div><div style="font-size:1.2rem;font-weight:800;">${turnUser.username}</div></div><div class="timer-clock" data-deadline="${g.deadline}">${fmtTime(g.deadline-Date.now())}</div></div>`:""}
+      <div class="table-wrap"><table><thead><tr><th>#</th><th>Player</th><th>Pts</th><th>Drafted</th>${isAdmin?'<th>Remove</th>':''}</tr></thead><tbody>${validOrder.map((pid,i)=>{
         const u = getUser(pid), m = getMeta(pid), act = turn && turn.playerId === pid;
-        return `<tr class="${act?'row-active':''}"><td><strong>${i+1}</strong></td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${pid}')">${u.username}</button> ${act?'<span class="badge b-amber"><span class="live-dot"></span> TURN</span>':''}</td><td class="mono">${m.pointsSpent}/100</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;">${m.roster.map(r=>`<span class="mon-pill" title="${r.name}">${spriteImg(r.name,"sprite-sm")}${r.points}p</span>`).join("")||'-'}</div></td></tr>`;
-      }).join("") || `<tr><td colspan="4" style="text-align:center;color:var(--text-dim);padding:20px;">Not rolled yet.</td></tr>`}</tbody></table></div>
+        return `<tr class="${act?'row-active':''}"><td><strong>${i+1}</strong></td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${pid}')">${u.username}</button> ${act?'<span class="badge b-amber"><span class="live-dot"></span> TURN</span>':''}</td><td class="mono">${m.pointsSpent}/100</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;">${m.roster.map(r=>`<span class="mon-pill" title="${r.name}">${spriteImg(r.name,"sprite-sm")}${r.points}p</span>`).join("")||'-'}</div></td>${isAdmin?`<td><button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${pid}')">Remove</button></td>`:''}</tr>`;
+      }).join("") || `<tr><td colspan="${isAdmin?5:4}" style="text-align:center;color:var(--text-dim);padding:20px;">No players in this draft pool yet.</td></tr>`}</tbody></table></div>
     </div>`;
   }).join("")}</div>`;
 }
