@@ -17,7 +17,7 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=7";
+} from "./config.js?v=10";
 
 export function defaultState() {
   return {
@@ -38,7 +38,8 @@ export function defaultState() {
     battleRolled: false,
     currentWeek: 0,
     matchups: [],
-    playoffs: null
+    playoffs: null,
+    blockedUids: []
   };
 }
 
@@ -143,7 +144,12 @@ export function initFirebase(onSync, onAuthRestore) {
       if (user.uid === ADMIN_UID) {
         onAuthRestore({ id: user.uid, username: "Admin", role: "admin" });
       } else {
+        const blocked = Array.isArray(state.blockedUids) && state.blockedUids.includes(user.uid);
         const matched = state.users.find(u => u.authUid === user.uid || u.id === user.uid);
+        if (blocked) {
+          signOut(auth).catch(() => {});
+          return;
+        }
         if (matched) onAuthRestore(matched);
       }
     });
@@ -258,4 +264,14 @@ export function getGlobalLeaderboard() {
     if (mb.roster.length !== ma.roster.length) return mb.roster.length - ma.roster.length;
     return a.username.localeCompare(b.username);
   });
+}
+
+export async function verifyAdminPassword(password) {
+  if (!auth) throw new Error("Firebase Auth not initialized.");
+  if (!auth.currentUser || auth.currentUser.uid !== ADMIN_UID) {
+    throw new Error("Please sign in as Admin first.");
+  }
+  const email = auth.currentUser.email;
+  await signInWithEmailAndPassword(auth, email, password);
+  return true;
 }

@@ -48,12 +48,15 @@ export function viewAdmin(el) {
     </div>
 
     <div class="card">
-      <div class="card-header"><h2>Registered Roster Overview</h2></div>
+      <div class="card-header">
+        <h2>Registered Roster Overview</h2>
+        <button class="btn btn-success btn-sm" onclick="adminAddPlayer()">+ Add Player</button>
+      </div>
       <div class="table-wrap"><table>
         <thead><tr><th>#</th><th>Player</th><th>Draft Pool</th><th>Order</th><th>Battle Group</th><th>Mons</th><th>Budget</th><th>Record</th><th>Action</th></tr></thead>
         <tbody>${ps.map((p,i) => {
           const m = getMeta(p.id);
-          return `<tr><td style="color:var(--text-dim);">${i+1}</td><td><strong>${p.username}</strong></td><td>${m.draftGroupId?state.draftGroups.find(x=>x.id===m.draftGroupId).name:'-'}</td><td>${m.orderNo?'#'+m.orderNo:'-'}</td><td><span class="badge b-blue">${m.battleGroupId?state.battleGroups.find(x=>x.id===m.battleGroupId).name:'-'}</span></td><td>${m.roster.length}/12</td><td class="mono">${m.pointsSpent}/100</td><td class="mono">${m.wins}W–${m.losses}L</td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${p.id}')">View Mons</button></td></tr>`;
+          return `<tr><td style="color:var(--text-dim);">${i+1}</td><td><strong>${p.username}</strong></td><td>${m.draftGroupId?state.draftGroups.find(x=>x.id===m.draftGroupId).name:'-'}</td><td>${m.orderNo?'#'+m.orderNo:'-'}</td><td><span class="badge b-blue">${m.battleGroupId?state.battleGroups.find(x=>x.id===m.battleGroupId).name:'-'}</span></td><td>${m.roster.length}/12</td><td class="mono">${m.pointsSpent}/100</td><td class="mono">${m.wins}W–${m.losses}L</td><td><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${p.id}')">View Mons</button><button class="btn btn-warning btn-sm" onclick="adminRenameUser('${p.id}')">Rename</button><button class="btn btn-purple btn-sm" onclick="adminChangePassword('${p.id}')">Password</button><button class="btn btn-danger btn-sm" onclick="adminRemoveUser('${p.id}')">Remove</button></div></td></tr>`;
         }).join("") || `<tr><td colspan="9" style="text-align:center;color:var(--text-dim);padding:24px;">No players registered yet.</td></tr>`}</tbody>
       </table></div>
     </div>`;

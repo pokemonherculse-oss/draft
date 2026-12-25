@@ -6,15 +6,15 @@ import {
   ROSTER_SLOTS,
   ADMIN_EMAIL,
   SESSION_KEY
-} from "./config.js?v=7";
+} from "./config.js?v=10";
 import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js";
 import {
   state, defaultState, setState, saveState, initFirebase,
-  loginAdminWithFirebase, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
+  loginAdminWithFirebase, verifyAdminPassword, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=7";
+} from "./state.js?v=10";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
@@ -137,6 +137,11 @@ async function handleLogin(e) {
   // 2. Player Login via Firebase Auth (fallback to legacy local password if account existed before Auth)
   try {
     const fbUser = await loginPlayerWithFirebase(u, p);
+    const blocked = Array.isArray(state.blockedUids) && state.blockedUids.includes(fbUser.uid);
+    if (blocked) {
+      await logoutFirebase();
+      return toast("Your account was removed by Admin.");
+    }
     const existing = state.users.find(x => x.authUid === fbUser.uid || x.id === fbUser.uid || x.username.toLowerCase() === lower);
     if (existing) {
       finishLogin(existing);
@@ -212,7 +217,8 @@ function switchTab(id) {
   renderTabs();
 }
 
-function rollDraftPools() {
+async function rollDraftPools() {
+  if (!(await requireAdminPassword("roll draft pools"))) return;
   const ids = shuffle(getPlayers().map(p => p.id));
   state.draftGroups[0].playerIds = ids.slice(0, 16);
   state.draftGroups[1].playerIds = ids.slice(16, 32);
@@ -231,7 +237,8 @@ function rollDraftPools() {
   renderTabs();
 }
 
-function rollDraftOrders() {
+async function rollDraftOrders() {
+  if (!(await requireAdminPassword("reroll snake draft orders"))) return;
   state.draftGroups.forEach(g => {
     g.draftOrder = shuffle(g.playerIds);
     g.draftOrder.forEach((pid, i) => getMeta(pid).orderNo = i + 1);
@@ -242,7 +249,8 @@ function rollDraftOrders() {
   renderTabs();
 }
 
-function startDraft(gid) {
+async function startDraft(gid) {
+  if (!(await requireAdminPassword("start the draft"))) return;
   const g = state.draftGroups.find(x => x.id === gid);
   g.draftStarted = true;
   g.draftComplete = false;
@@ -253,7 +261,8 @@ function startDraft(gid) {
   renderTabs();
 }
 
-function skipTurn(gid) {
+async function skipTurn(gid) {
+  if (!(await requireAdminPassword("skip this turn"))) return;
   const g = state.draftGroups.find(x => x.id === gid);
   const nxt = findNextEligible(g, g.pickIndex + 1);
   if (nxt === -1) {
@@ -269,7 +278,8 @@ function skipTurn(gid) {
   renderTabs();
 }
 
-function rollBattleGroups() {
+async function rollBattleGroups() {
+  if (!(await requireAdminPassword("roll battle groups"))) return;
   const ids = shuffle(getPlayers().map(p => p.id));
   state.battleGroups.forEach((bg, i) => {
     bg.playerIds = ids.slice(i * 8, (i + 1) * 8);
@@ -281,7 +291,8 @@ function rollBattleGroups() {
   renderTabs();
 }
 
-function generateSeason() {
+async function generateSeason() {
+  if (!(await requireAdminPassword("generate the 7-week schedule"))) return;
   state.matchups = [];
   state.battleGroups.forEach(bg => {
     generateRoundRobin(bg.playerIds).forEach((pairs, w) => {
@@ -304,7 +315,8 @@ function generateSeason() {
   renderTabs();
 }
 
-function setMatchWinner(mid, wid) {
+async function setMatchWinner(mid, wid) {
+  if (!(await requireAdminPassword("set match winner"))) return;
   const m = state.matchups.find(x => x.id === mid);
   if (!m || m.winner) return;
   m.winner = wid;
@@ -328,7 +340,8 @@ function reportMyMatch(mid, outcome) {
   setMatchWinner(mid, outcome === "win" ? currentUser.id : oppId);
 }
 
-function generatePlayoffs() {
+async function generatePlayoffs() {
+  if (!(await requireAdminPassword("launch playoffs"))) return;
   const playIn = [], qf = [];
   state.battleGroups.forEach((bg, i) => {
     const st = getGroupStandings(bg.id);
@@ -351,7 +364,8 @@ function generatePlayoffs() {
   renderTabs();
 }
 
-function setPlayoffWinner(stage, mid, wid) {
+async function setPlayoffWinner(stage, mid, wid) {
+  if (!(await requireAdminPassword("set playoff winner"))) return;
   const po = state.playoffs;
   if (!po) return;
   const match = stage === "final" ? po.final : po[stage].find(x => x.id === mid);
@@ -376,7 +390,8 @@ function setPlayoffWinner(stage, mid, wid) {
   renderTabs();
 }
 
-function adminReset() {
+async function adminReset() {
+  if (!(await requireAdminPassword("RESET THE ENTIRE LEAGUE"))) return;
   if (!confirm("Reset all league data?")) return;
   setState(defaultState());
   saveState(toast);
@@ -455,7 +470,7 @@ Object.assign(window, {
   setAuthMode, handleRegister, handleLogin, logout, switchTab,
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
-  generatePlayoffs, setPlayoffWinner, adminReset,
+  generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword,
   openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows
 });
 
@@ -487,3 +502,114 @@ initFirebase(
     }
   }
 );
+
+async function adminRemoveUser(pid) {
+  if (!(await requireAdminPassword("remove a player"))) return;
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const u = getUser(pid);
+  if (!u) return toast("Player not found.");
+  if (!confirm(`Remove "${u.username}" from the league? This removes their roster and group spots.`)) return;
+
+  if (!Array.isArray(state.blockedUids)) state.blockedUids = [];
+  if (u.authUid && !state.blockedUids.includes(u.authUid)) state.blockedUids.push(u.authUid);
+  if (!state.blockedUids.includes(u.id)) state.blockedUids.push(u.id);
+  state.users = state.users.filter(x => x.id !== pid);
+  state.draftGroups.forEach(g => {
+    g.playerIds = g.playerIds.filter(id => id !== pid);
+    g.draftOrder = g.draftOrder.filter(id => id !== pid);
+  });
+  state.battleGroups.forEach(bg => {
+    bg.playerIds = bg.playerIds.filter(id => id !== pid);
+  });
+  delete state.playersMeta[pid];
+
+  saveState(toast);
+  updateRegCounter();
+  renderTabs();
+  toast(`Removed "${u.username}".`);
+}
+
+async function adminRenameUser(pid) {
+  if (!(await requireAdminPassword("rename a player"))) return;
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const u = getUser(pid);
+  if (!u) return toast("Player not found.");
+  const next = prompt(`Enter new name for "${u.username}":`, u.username);
+  if (next === null) return;
+  const trimmed = next.trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed) return toast("Name cannot be empty.");
+  if (lower === ADMIN_EMAIL.toLowerCase() || lower === "admin" || lower === "villadraft") {
+    return toast("That username is reserved.");
+  }
+  if (state.users.some(x => x.id !== pid && x.username.toLowerCase() === lower)) {
+    return toast("That username is already taken.");
+  }
+  u.username = trimmed;
+  saveState(toast);
+  renderTabs();
+  toast(`Renamed player to "${trimmed}".`);
+}
+
+async function adminChangePassword(pid) {
+  if (!(await requireAdminPassword("change a player password"))) return;
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const u = getUser(pid);
+  if (!u) return toast("Player not found.");
+  const next = prompt(`Enter new password for "${u.username}" (min 6 characters):`);
+  if (next === null) return;
+  if (next.length < 6) return toast("Password must be at least 6 characters.");
+  // Stores override password so player can sign in immediately via fallback without a paid backend Admin SDK
+  u.password = next;
+  saveState(toast);
+  toast(`Password updated for "${u.username}".`);
+}
+
+async function requireAdminPassword(actionLabel = "this action") {
+  if (!currentUser || currentUser.role !== "admin") {
+    toast("Admin only.");
+    return false;
+  }
+  const pwd = prompt(`Enter Admin password to confirm ${actionLabel}:`);
+  if (pwd === null) return false;
+  if (!pwd) {
+    toast("Password required.");
+    return false;
+  }
+  try {
+    await verifyAdminPassword(pwd);
+    return true;
+  } catch (err) {
+    console.error("Admin password verification failed:", err);
+    const code = err?.code ? ` (${err.code})` : "";
+    toast(`Invalid Admin password${code}.`);
+    return false;
+  }
+}
+
+async function adminAddPlayer() {
+  if (!(await requireAdminPassword("add a player"))) return;
+  if (getPlayers().length >= MAX_PLAYERS) return toast("All 32 slots are full.");
+  const u = prompt("Enter player username:");
+  if (u === null) return;
+  const trimmed = u.trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed) return toast("Username cannot be empty.");
+  if (lower === ADMIN_EMAIL.toLowerCase() || lower === "admin" || lower === "villadraft") {
+    return toast("That username is reserved.");
+  }
+  if (state.users.some(x => x.username.toLowerCase() === lower)) {
+    return toast("Username already taken.");
+  }
+  const p = prompt(`Set password for "${trimmed}" (min 6 characters):`, "123456");
+  if (p === null) return;
+  if (p.length < 6) return toast("Password must be at least 6 characters.");
+
+  const id = "p_" + Date.now() + "_" + Math.floor(Math.random() * 999);
+  state.users.push({ id, username: trimmed, password: p, role: "player" });
+  getMeta(id);
+  saveState(toast);
+  updateRegCounter();
+  renderTabs();
+  toast(`Added player "${trimmed}" (${getPlayers().length}/32).`);
+}
