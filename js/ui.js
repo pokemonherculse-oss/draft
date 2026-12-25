@@ -4,6 +4,7 @@ import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupSta
 
 export function viewAdmin(el) {
   const ps = getPlayers(), full = ps.length === MAX_PLAYERS;
+  const unassignedCount = ps.filter(p => !getMeta(p.id).draftGroupId).length;
   const pct = Math.round((ps.length / MAX_PLAYERS) * 100);
   const wkPct = Math.round((state.currentWeek / TOTAL_WEEKS) * 100);
 
@@ -21,8 +22,9 @@ export function viewAdmin(el) {
         <button class="btn btn-danger btn-sm" onclick="adminReset()">Reset League</button>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        <button class="btn btn-warning" ${full?'':'disabled'} onclick="rollDraftPools()">1. Roll 32 → 2 Pools (16/16)</button>
-        <button class="btn btn-purple" ${state.draftRolled?'':'disabled'} onclick="rollDraftOrders()">2. Reroll Snake Order (1–16)</button>
+        <button class="btn btn-warning" ${ps.length>=2?'':'disabled'} onclick="rollDraftPools()">1. Roll All Players → 2 Pools</button>
+        <button class="btn btn-success" ${unassignedCount>0?'':'disabled'} onclick="adminBulkAssignToDraft()">+ Bulk Add Unassigned (${unassignedCount})</button>
+        <button class="btn btn-purple" ${state.draftRolled?'':'disabled'} onclick="rollDraftOrders()">2. Reroll Snake Order</button>
       </div>
     </div>
 
@@ -31,7 +33,7 @@ export function viewAdmin(el) {
         <div class="card">
           <div class="card-header"><h2>${g.name}</h2><span class="badge ${g.draftComplete?'b-green':g.draftStarted?'b-amber':'b-blue'}">${g.draftStarted&&!g.draftComplete?'<span class="live-dot"></span> ':''}${g.draftComplete?'COMPLETE':g.draftStarted?'LIVE DRAFT':'WAITING'}</span></div>
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
-            <button class="btn btn-success" ${state.ordersRolled&&!g.draftStarted?'':'disabled'} onclick="startDraft(${g.id})">Start Draft</button>
+            <button class="btn btn-success" ${g.playerIds.length>=2&&!g.draftStarted?'':'disabled'} onclick="startDraft(${g.id})">Start Draft</button>
             <button class="btn btn-secondary" ${g.draftStarted&&!g.draftComplete?'':'disabled'} onclick="skipTurn(${g.id})">Skip Turn</button>
           </div>
         </div>
@@ -56,7 +58,7 @@ export function viewAdmin(el) {
         <thead><tr><th>#</th><th>Player</th><th>Draft Pool</th><th>Order</th><th>Battle Group</th><th>Mons</th><th>Budget</th><th>Record</th><th>Action</th></tr></thead>
         <tbody>${ps.map((p,i) => {
           const m = getMeta(p.id);
-          return `<tr><td style="color:var(--text-dim);">${i+1}</td><td><strong>${p.username}</strong></td><td>${m.draftGroupId?state.draftGroups.find(x=>x.id===m.draftGroupId).name:'-'}</td><td>${m.orderNo?'#'+m.orderNo:'-'}</td><td><span class="badge b-blue">${m.battleGroupId?state.battleGroups.find(x=>x.id===m.battleGroupId).name:'-'}</span></td><td>${m.roster.length}/12</td><td class="mono">${m.pointsSpent}/100</td><td class="mono">${m.wins}W–${m.losses}L</td><td><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${p.id}')">View Mons</button><button class="btn btn-warning btn-sm" onclick="adminRenameUser('${p.id}')">Rename</button><button class="btn btn-purple btn-sm" onclick="adminChangePassword('${p.id}')">Password</button><button class="btn btn-danger btn-sm" onclick="adminRemoveUser('${p.id}')">Remove</button></div></td></tr>`;
+          return `<tr><td style="color:var(--text-dim);">${i+1}</td><td><strong>${p.username}</strong></td><td>${m.draftGroupId?state.draftGroups.find(x=>x.id===m.draftGroupId).name:'-'}</td><td>${m.orderNo?'#'+m.orderNo:'-'}</td><td><span class="badge b-blue">${m.battleGroupId?state.battleGroups.find(x=>x.id===m.battleGroupId).name:'-'}</span></td><td>${m.roster.length}/12</td><td class="mono">${m.pointsSpent}/100</td><td class="mono">${m.wins}W–${m.losses}L</td><td><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${p.id}')">View Mons</button>${!m.draftGroupId?`<button class="btn btn-success btn-sm" onclick="adminAddSingleToDraft('${p.id}')">+ Draft</button>`:''}<button class="btn btn-warning btn-sm" onclick="adminRenameUser('${p.id}')">Rename</button><button class="btn btn-purple btn-sm" onclick="adminChangePassword('${p.id}')">Password</button><button class="btn btn-danger btn-sm" onclick="adminRemoveUser('${p.id}')">Remove</button></div></td></tr>`;
         }).join("") || `<tr><td colspan="9" style="text-align:center;color:var(--text-dim);padding:24px;">No players registered yet.</td></tr>`}</tbody>
       </table></div>
     </div>`;

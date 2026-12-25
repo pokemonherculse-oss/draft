@@ -125,6 +125,7 @@ async function handleLogin(e) {
     const emailToUse = u.includes("@") ? u : ADMIN_EMAIL;
     try {
       const adminUser = await loginAdminWithFirebase(emailToUse, p);
+      _verifiedAdminPwd = p;
       finishLogin(adminUser);
       toast("Signed in as Admin.");
       return;
@@ -169,6 +170,7 @@ async function handleLogin(e) {
 }
 
 async function logout() {
+  _verifiedAdminPwd = null;
   await logoutFirebase();
   clearSession();
   currentUser = null;
@@ -221,8 +223,10 @@ function switchTab(id) {
 async function rollDraftPools() {
   if (!(await requireAdminPassword("roll draft pools"))) return;
   const ids = shuffle(getPlayers().map(p => p.id));
-  state.draftGroups[0].playerIds = ids.slice(0, 16);
-  state.draftGroups[1].playerIds = ids.slice(16, 32);
+  if (ids.length < 2) return toast("Need at least 2 players to roll draft pools.");
+  const mid = Math.ceil(ids.length / 2);
+  state.draftGroups[0].playerIds = ids.slice(0, mid);
+  state.draftGroups[1].playerIds = ids.slice(mid);
   state.draftGroups.forEach(g => {
     g.draftOrder = [...g.playerIds];
     g.draftOrder.forEach((pid, i) => {
@@ -232,10 +236,10 @@ async function rollDraftPools() {
     });
   });
   state.draftRolled = true;
-  state.ordersRolled = false;
-  saveState(toast);
-  toast("32 players split into 2 Draft Pools (16/16).");
+  state.ordersRolled = true;
   renderTabs();
+  toast(`${ids.length} players split randomly into Draft Pool A (${state.draftGroups[0].playerIds.length}) & Draft Pool B (${state.draftGroups[1].playerIds.length}).`);
+  saveState(toast);
 }
 
 async function rollDraftOrders() {
@@ -471,7 +475,7 @@ Object.assign(window, {
   setAuthMode, handleRegister, handleLogin, logout, switchTab,
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
-  generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword,
+  generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft,
   openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows
 });
 
@@ -524,10 +528,10 @@ async function adminRemoveUser(pid) {
   });
   delete state.playersMeta[pid];
 
-  saveState(toast);
   updateRegCounter();
   renderTabs();
   toast(`Removed "${u.username}".`);
+  saveState(toast);
 }
 
 async function adminRenameUser(pid) {
@@ -547,9 +551,9 @@ async function adminRenameUser(pid) {
     return toast("That username is already taken.");
   }
   u.username = trimmed;
-  saveState(toast);
   renderTabs();
   toast(`Renamed player to "${trimmed}".`);
+  saveState(toast);
 }
 
 async function adminChangePassword(pid) {
@@ -562,9 +566,12 @@ async function adminChangePassword(pid) {
   if (next.length < 6) return toast("Password must be at least 6 characters.");
   // Stores override password so player can sign in immediately via fallback without a paid backend Admin SDK
   u.password = next;
-  saveState(toast);
+  renderTabs();
   toast(`Password updated for "${u.username}".`);
+  saveState(toast);
 }
+
+let _verifiedAdminPwd = null;
 
 async function requireAdminPassword(actionLabel = "this action") {
   if (!currentUser || currentUser.role !== "admin") {
@@ -577,8 +584,13 @@ async function requireAdminPassword(actionLabel = "this action") {
     toast("Password required.");
     return false;
   }
+  // Instant local check once verified in this session (avoids lag & Firebase rate limits)
+  if (_verifiedAdminPwd && pwd === _verifiedAdminPwd) {
+    return true;
+  }
   try {
     await verifyAdminPassword(pwd);
+    _verifiedAdminPwd = pwd;
     return true;
   } catch (err) {
     console.error("Admin password verification failed:", err);
@@ -609,10 +621,10 @@ async function adminAddPlayer() {
   const id = "p_" + Date.now() + "_" + Math.floor(Math.random() * 999);
   state.users.push({ id, username: trimmed, password: p, role: "player" });
   getMeta(id);
-  saveState(toast);
   updateRegCounter();
   renderTabs();
   toast(`Added player "${trimmed}" (${getPlayers().length}/32).`);
+  saveState(toast);
 }
 
 // --- 10-MINUTE AUTO-LOGOUT & DELETED-FIREBASE-USER CHECK ---
@@ -663,7 +675,55 @@ async function enforceSessionHealth() {
   }
 }
 
-setInterval(enforceSessionHealth, 30 * 1000);
+setInterval(enforceSessionHealth, 2 * 60 * 1000);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") enforceSessionHealth();
 });
+
+function _assignPlayerToBalancedPool(pid) {
+  const g0 = state.draftGroups[0];
+  const g1 = state.draftGroups[1];
+  let target;
+  if (g0.playerIds.length < g1.playerIds.length) {
+    target = g0;
+  } else if (g1.playerIds.length < g0.playerIds.length) {
+    target = g1;
+  } else {
+    target = Math.random() < 0.5 ? g0 : g1;
+  }
+  if (!target.playerIds.includes(pid)) {
+    target.playerIds.push(pid);
+  }
+  if (!target.draftOrder.includes(pid)) {
+    target.draftOrder.push(pid);
+  }
+  const m = getMeta(pid);
+  m.draftGroupId = target.id;
+  m.orderNo = target.draftOrder.indexOf(pid) + 1;
+  return target;
+}
+
+async function adminBulkAssignToDraft() {
+  if (!(await requireAdminPassword("bulk add unassigned players to draft randomly"))) return;
+  const unassigned = shuffle(getPlayers().filter(p => !getMeta(p.id).draftGroupId).map(p => p.id));
+  if (unassigned.length === 0) return toast("All players are already in a draft pool.");
+  unassigned.forEach(pid => _assignPlayerToBalancedPool(pid));
+  state.draftRolled = true;
+  state.ordersRolled = true;
+  renderTabs();
+  toast(`Randomly added ${unassigned.length} player(s) to draft pools!`);
+  saveState(toast);
+}
+
+async function adminAddSingleToDraft(pid) {
+  if (!(await requireAdminPassword("add player to draft randomly"))) return;
+  const u = getUser(pid);
+  if (!u) return toast("Player not found.");
+  if (getMeta(pid).draftGroupId) return toast(`${u.username} is already in a draft pool.`);
+  const target = _assignPlayerToBalancedPool(pid);
+  state.draftRolled = true;
+  state.ordersRolled = true;
+  renderTabs();
+  toast(`Added "${u.username}" randomly to ${target.name} (#${getMeta(pid).orderNo}).`);
+  saveState(toast);
+}

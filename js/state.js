@@ -76,9 +76,14 @@ export function usernameToPlayerEmail(username) {
   return `${safe || "player"}@${PLAYER_EMAIL_DOMAIN}`;
 }
 
+let pendingSaves = 0;
+let lastLocalSaveTs = 0;
+
 export async function saveState(onError) {
+  lastLocalSaveTs = Date.now();
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  if (firebaseConnected && leagueDocRef) {
+  if (leagueDocRef) {
+    pendingSaves++;
     try {
       await setDoc(leagueDocRef, state);
       return true;
@@ -87,6 +92,8 @@ export async function saveState(onError) {
       const code = err?.code ? ` (${err.code})` : "";
       if (onError) onError(`Firebase sync error${code} — saved locally.`);
       return false;
+    } finally {
+      pendingSaves = Math.max(0, pendingSaves - 1);
     }
   }
   return false;
@@ -158,8 +165,12 @@ export function initFirebase(onSync, onAuthRestore) {
     onSnapshot(
       leagueDocRef,
       (snap) => {
+        if (pendingSaves > 0) return;
         if (snap.exists()) {
-          state = snap.data();
+          const incoming = snap.data();
+          // Skip stale snapshot right after a local write
+          if (Date.now() - lastLocalSaveTs < 400 && snap.metadata.fromCache) return;
+          state = incoming;
           localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
         } else {
           if (auth.currentUser && auth.currentUser.uid === ADMIN_UID) {
