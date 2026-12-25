@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getFirestore, doc, onSnapshot, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { getAuth, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   firebaseConfig,
   LEAGUE_DOC_PATH,
@@ -10,7 +10,7 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=5";
+} from "./config.js?v=6";
 
 export function defaultState() {
   return {
@@ -68,11 +68,15 @@ export async function saveState(onError) {
   if (firebaseConnected && leagueDocRef) {
     try {
       await setDoc(leagueDocRef, state);
+      return true;
     } catch (err) {
       console.error("Firebase save error:", err);
-      if (onError) onError("Firebase sync error — saved locally.");
+      const code = err?.code ? ` (${err.code})` : "";
+      if (onError) onError(`Firebase sync error${code} — saved locally.`);
+      return false;
     }
   }
+  return false;
 }
 
 export async function loginAdminWithFirebase(email, password) {
@@ -80,7 +84,7 @@ export async function loginAdminWithFirebase(email, password) {
   const cred = await signInWithEmailAndPassword(auth, email, password);
   if (cred.user.uid !== ADMIN_UID) {
     await signOut(auth);
-    throw new Error("Unauthorized account.");
+    throw new Error("This Firebase account is not authorized as Admin.");
   }
   return { id: cred.user.uid, username: "Admin", role: "admin" };
 }
@@ -95,7 +99,7 @@ export async function logoutFirebase() {
   }
 }
 
-export function initFirebase(onSync) {
+export function initFirebase(onSync, onAuthRestore) {
   const isConfigured = firebaseConfig.apiKey && !firebaseConfig.apiKey.startsWith("YOUR_");
   if (!isConfigured) {
     updateSyncBadges(false, "Local Mode (Add Firebase Config)");
@@ -106,6 +110,15 @@ export function initFirebase(onSync) {
     const db = getFirestore(app);
     auth = getAuth(app);
     leagueDocRef = doc(db, ...LEAGUE_DOC_PATH);
+
+    // Restore admin session automatically across page refreshes
+    onAuthStateChanged(auth, (user) => {
+      if (user && user.uid === ADMIN_UID && onAuthRestore) {
+        onAuthRestore({ id: user.uid, username: "Admin", role: "admin" });
+      }
+    });
+
+    // Real-time Firestore listener
     onSnapshot(
       leagueDocRef,
       (snap) => {
@@ -113,9 +126,8 @@ export function initFirebase(onSync) {
           state = snap.data();
           localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
         } else {
-          // Only write initial doc if signed in as admin (rules block unauthenticated writes)
           if (auth.currentUser && auth.currentUser.uid === ADMIN_UID) {
-            setDoc(leagueDocRef, state);
+            setDoc(leagueDocRef, state).catch(e => console.warn("Initial doc write failed:", e));
           }
         }
         updateSyncBadges(true, "● Firebase Live");

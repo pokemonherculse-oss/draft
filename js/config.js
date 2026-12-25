@@ -12,6 +12,7 @@ export const ADMIN_UID = "sSSToKsDWATHw6LyiVI0nPKByKQ2";
 export const ADMIN_EMAIL = "villa@draft.com";
 
 export const STORAGE_KEY = "limitless_draft_league_fb_v5";
+export const SESSION_KEY = "limitless_draft_session_v1";
 
 export const MAX_PLAYERS = 32;
 export const TOTAL_WEEKS = 7;

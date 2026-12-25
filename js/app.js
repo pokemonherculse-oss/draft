@@ -4,8 +4,9 @@ import {
   BUDGET,
   MAX_PICK_MONS,
   ROSTER_SLOTS,
-  ADMIN_EMAIL
-} from "./config.js?v=5";
+  ADMIN_EMAIL,
+  SESSION_KEY
+} from "./config.js?v=6";
 import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js";
 import {
   state, defaultState, setState, saveState, initFirebase,
@@ -13,7 +14,7 @@ import {
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=5";
+} from "./state.js?v=6";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
@@ -62,8 +63,26 @@ function handleRegister(e) {
   setAuthMode("login");
 }
 
-function finishLogin(user) {
+function saveSession(user) {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ id: user.id, username: user.username, role: user.role }));
+  } catch {}
+}
+
+function clearSession() {
+  try { localStorage.removeItem(SESSION_KEY); } catch {}
+}
+
+function loadSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+function finishLogin(user, silent = false) {
   currentUser = user;
+  saveSession(user);
   document.getElementById("authScreen").classList.add("hidden");
   document.getElementById("appScreen").classList.remove("hidden");
   document.getElementById("navUsername").textContent = user.username;
@@ -85,27 +104,31 @@ async function handleLogin(e) {
   const u = document.getElementById("loginUser").value.trim();
   const p = document.getElementById("loginPass").value;
 
-  // 1. Admin Login via Firebase Auth (password is NEVER in code)
-  if (u.includes("@")) {
+  // 1. Admin Login via Firebase Auth (accepts villa@draft.com, admin, or villadraft)
+  const lower = u.toLowerCase();
+  if (u.includes("@") || lower === "admin" || lower === "villadraft") {
+    const emailToUse = u.includes("@") ? u : ADMIN_EMAIL;
     try {
-      const adminUser = await loginAdminWithFirebase(u, p);
+      const adminUser = await loginAdminWithFirebase(emailToUse, p);
       finishLogin(adminUser);
       toast("Signed in as Admin.");
       return;
     } catch (err) {
       console.error("Admin login error:", err);
-      return toast("Invalid admin email or password.");
+      const msg = err?.code ? `Admin login failed (${err.code})` : (err?.message || "Invalid admin email or password.");
+      return toast(msg);
     }
   }
 
-  // 2. Player Login against Firestore state
-  const user = state.users.find(x => x.username.toLowerCase() === u.toLowerCase() && x.password === p);
+  // 2. Player Login against Firestore/cached state
+  const user = state.users.find(x => x.username.toLowerCase() === lower && x.password === p);
   if (!user) return toast("Invalid username or password.");
   finishLogin(user);
 }
 
 async function logout() {
   await logoutFirebase();
+  clearSession();
   currentUser = null;
   if (tickTimer) clearInterval(tickTimer);
   document.getElementById("appScreen").classList.add("hidden");
@@ -400,12 +423,31 @@ Object.assign(window, {
   openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows
 });
 
+// Instant load from cached session (no login prompt on refresh)
 updateRegCounter();
-initFirebase(() => {
-  updateRegCounter();
-  if (currentUser && currentUser.role !== "admin") {
-    const refreshed = state.users.find(u => u.id === currentUser.id);
-    if (refreshed) currentUser = refreshed;
+const savedSession = loadSession();
+if (savedSession) {
+  if (savedSession.role === "player") {
+    const existing = state.users.find(u => u.id === savedSession.id) || savedSession;
+    finishLogin(existing, true);
+  } else if (savedSession.role === "admin") {
+    finishLogin(savedSession, true);
   }
-  if (currentUser) renderTabs();
-});
+}
+
+initFirebase(
+  () => {
+    updateRegCounter();
+    if (currentUser && currentUser.role !== "admin") {
+      const refreshed = state.users.find(u => u.id === currentUser.id);
+      if (refreshed) currentUser = refreshed;
+    }
+    if (currentUser) renderTabs();
+  },
+  (adminUser) => {
+    // Firebase Auth confirmed active admin session
+    if (!currentUser || currentUser.role !== "admin") {
+      finishLogin(adminUser, true);
+    }
+  }
+);
