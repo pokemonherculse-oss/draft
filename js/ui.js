@@ -198,3 +198,16 @@ export function renderPoolRows() {
     .map(p => `<tr><td><div class="mon-cell">${spriteImg(p.name)}<strong>${p.name}</strong></div></td><td><span class="badge b-blue mono">${p.points} pts</span></td><td>${renderTypes(p.types)}</td></tr>`)
     .join("");
 }
+export function viewAllPlayerNames(el) {
+  const ps = getPlayers();
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <h2>All Players (${ps.length})</h2>
+        <span class="badge b-blue">Names Only</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;">
+        ${ps.map(p => `<div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.2);text-align:center;font-weight:700;font-size:0.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${p.username}</div>`).join("") || `<div style="grid-column:1/-1;text-align:center;color:var(--text-dim);padding:20px;">No players registered yet.</div>`}
+      </div>
+    </div>`;
+}

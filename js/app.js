@@ -18,7 +18,7 @@ import {
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
-  viewPool, renderPoolRows
+  viewPool, renderPoolRows, viewAllPlayerNames
 } from "./ui.js?v=10";
 
 let currentUser = null;
@@ -186,6 +186,7 @@ function renderTabs() {
   const tabs = currentUser.role === "admin"
     ? [
         { id: "admin", label: "Admin Console" },
+        { id: "all_names", label: "Player Names" },
         { id: "draft_boards", label: "Draft Boards" },
         { id: "leaderboard", label: "Leaderboards & Groups" },
         { id: "weeks", label: "7-Week Schedule" },
@@ -205,6 +206,7 @@ function renderTabs() {
   ).join("");
   const b = document.getElementById("tabBody");
   if (currentTab === "admin") return viewAdmin(b);
+  if (currentTab === "all_names") return viewAllPlayerNames(b);
   if (currentTab === "draft_boards") return viewDraftBoards(b, currentUser);
   if (currentTab === "leaderboard") return viewLeaderboards(b, currentUser);
   if (currentTab === "weeks") return viewWeeks(b);
