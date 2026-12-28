@@ -500,7 +500,7 @@ Object.assign(window, {
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
   generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
-  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser, openDiscordModal, saveDiscordModal
+  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser, adminSetDiscord, openDiscordModal, saveDiscordModal
 });
 
 // Instant load from cached session (no login prompt on refresh)
@@ -906,5 +906,20 @@ function saveDiscordModal() {
   closeModal();
   renderTabs();
   toast("Discord info saved for draft pings!");
+  saveState(toast);
+}
+
+async function adminSetDiscord(pid) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const u = getUser(pid);
+  if (!u) return toast("Player not found.");
+  const du = prompt(`Enter Discord Username for "${u.username}":`, u.discordUsername || "");
+  if (du === null) return;
+  const uid = prompt(`Enter Discord User ID (17–19 digits, for real @ping) for "${u.username}":`, u.discordUid || "");
+  if (uid === null) return;
+  u.discordUsername = du.trim();
+  u.discordUid = uid.trim().replace(/[^0-9]/g, "");
+  renderTabs();
+  toast(`Saved Discord info for "${u.username}".`);
   saveState(toast);
 }
