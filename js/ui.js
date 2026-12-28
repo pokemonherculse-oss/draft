@@ -237,3 +237,7 @@ function renderDiscordProfileCard(currentUser) {
       </div>
     </div>`;
 }
+
+export function viewDiscordPings(el, currentUser) {
+  el.innerHTML = renderDiscordProfileCard(currentUser);
+}

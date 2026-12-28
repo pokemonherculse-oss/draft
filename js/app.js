@@ -20,7 +20,7 @@ import {
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
-  viewPool, renderPoolRows, viewAllPlayerNames
+  viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings
 } from "./ui.js?v=10";
 
 let currentUser = null;
@@ -203,7 +203,8 @@ function renderTabs() {
         { id: "leaderboard", label: "Leaderboards & Groups" },
         { id: "my_matchup", label: "Matchups & Steal" },
         { id: "playoffs", label: "Playoffs" },
-        { id: "pool", label: "Pokémon Pool (365)" }
+        { id: "pool", label: "Pokémon Pool (365)" },
+        { id: "discord_pings", label: "Discord Pings" }
       ];
   document.getElementById("navTabs").innerHTML = tabs.map(t =>
     `<button class="nav-tab ${currentTab===t.id?'active':''}" onclick="switchTab('${t.id}')">${t.label}</button>`
@@ -219,6 +220,7 @@ function renderTabs() {
   if (currentTab === "my_roster") return viewPlayerRoster(b, currentUser);
   if (currentTab === "my_matchup") return viewPlayerMatchup(b, currentUser);
   if (currentTab === "pool") return viewPool(b);
+  if (currentTab === "discord_pings") return viewDiscordPings(b, currentUser);
 }
 
 function switchTab(id) {
