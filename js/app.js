@@ -106,6 +106,8 @@ function finishLogin(user, silent = false) {
   const rb = document.getElementById("roleBadge");
   rb.textContent = user.role.toUpperCase();
   rb.className = "badge " + (user.role === "admin" ? "b-amber" : "b-blue");
+  const dBtn = document.getElementById("navDiscordBtn");
+  if (dBtn) dBtn.classList.toggle("hidden", user.role === "admin");
   currentTab = user.role === "admin" ? "admin" : "player_draft";
   renderTabs();
   if (tickTimer) clearInterval(tickTimer);
@@ -496,7 +498,7 @@ Object.assign(window, {
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
   generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
-  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser
+  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser, openDiscordModal, saveDiscordModal
 });
 
 // Instant load from cached session (no login prompt on refresh)
@@ -862,4 +864,45 @@ async function adminPingUser(pid) {
     console.warn("Admin ping error:", err);
     toast("Discord ping failed.");
   }
+}
+
+function openDiscordModal() {
+  if (!currentUser) return;
+  const u = getUser(currentUser.id) || currentUser;
+  const du = (u.discordUsername || "").replace(/"/g, "&quot;");
+  const uid = (u.discordUid || "").replace(/"/g, "&quot;");
+  document.getElementById("modalTitle").textContent = "Discord Ping Settings";
+  document.getElementById("modalBody").innerHTML = `
+    <p class="card-sub" style="margin-bottom:14px;">Add your Discord Username and User ID so you get pinged in your pool channel when your draft timer starts.</p>
+    <div class="form-group">
+      <label>Discord Username</label>
+      <input id="modalDiscordUser" placeholder="e.g. trainer_red" value="${du}" />
+    </div>
+    <div class="form-group">
+      <label>Discord User ID (17–19 digits for real @ping)</label>
+      <input id="modalDiscordUid" placeholder="Copy ID from Discord Developer Mode" value="${uid}" />
+    </div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px;">
+      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-success" onclick="saveDiscordModal()">Save Discord Info</button>
+    </div>
+  `;
+  document.getElementById("rosterModal").classList.remove("hidden");
+}
+
+function saveDiscordModal() {
+  if (!currentUser) return;
+  const du = (document.getElementById("modalDiscordUser")?.value || "").trim();
+  const uid = (document.getElementById("modalDiscordUid")?.value || "").trim().replace(/[^0-9]/g, "");
+  const u = getUser(currentUser.id);
+  if (!u) return toast("Player account not found.");
+  u.discordUsername = du;
+  u.discordUid = uid;
+  currentUser.discordUsername = du;
+  currentUser.discordUid = uid;
+  saveSession(currentUser);
+  closeModal();
+  renderTabs();
+  toast("Discord info saved for draft pings!");
+  saveState(toast);
 }

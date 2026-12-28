@@ -142,7 +142,6 @@ export function viewPlayoffs(el, currentUser) {
 }
 
 export function viewPlayerDraft(el, currentUser) {
-  const _discordCardHtml = renderDiscordProfileCard(currentUser);
   const m = getMeta(currentUser.id);
   if (!m.draftGroupId) {
     el.innerHTML = `<div class="card"><h2>Waiting for Draft Pool Draw</h2><p class="card-sub">Registered: ${getPlayers().length} / 32 players.</p></div>`;
