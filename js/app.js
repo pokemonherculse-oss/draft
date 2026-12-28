@@ -5,7 +5,9 @@ import {
   MAX_PICK_MONS,
   ROSTER_SLOTS,
   ADMIN_EMAIL,
-  SESSION_KEY
+  SESSION_KEY,
+  DISCORD_WEBHOOK_POOL_1,
+  DISCORD_WEBHOOK_POOL_2
 } from "./config.js?v=10";
 import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=10";
 import {
@@ -257,6 +259,7 @@ async function startDraft(gid) {
   g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, g.pickIndex).playerId);
   renderTabs();
   toast(`${g.name} draft live! First pick: 6 hrs.`);
+  sendDiscordTurnPing(g);
   saveState(toast);
 }
 
@@ -271,6 +274,7 @@ async function skipTurn(gid) {
   } else {
     g.pickIndex = nxt;
     g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+    sendDiscordTurnPing(g);
   }
   saveState(toast);
   toast("Turn skipped.");
@@ -462,6 +466,7 @@ function submitPick() {
   } else {
     g.pickIndex = nxt;
     g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+    sendDiscordTurnPing(g);
   }
   saveState(toast);
   toast(`Drafted ${mon.name} (${mon.points} pts)!`);
@@ -491,7 +496,7 @@ Object.assign(window, {
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
   generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
-  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows
+  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser
 });
 
 // Instant load from cached session (no login prompt on refresh)
@@ -784,4 +789,77 @@ async function adminRemoveFromPlayoff(stage, mid, pid) {
   renderTabs();
   toast(`Removed "${name}" from ${match.label}.`);
   saveState(toast);
+}
+
+function sendDiscordTurnPing(group) {
+  if (!group || !group.draftStarted || group.draftComplete) return;
+  const webhookUrl = group.id === 1 ? DISCORD_WEBHOOK_POOL_1 : DISCORD_WEBHOOK_POOL_2;
+  if (!webhookUrl) return;
+  const turn = getSnakeTurn(group.draftOrder, group.pickIndex);
+  if (!turn) return;
+  const u = getUser(turn.playerId);
+  if (!u) return;
+  const mention = u.discordUid
+    ? `<@${u.discordUid.replace(/[^0-9]/g, "")}>`
+    : (u.discordUsername ? `@${u.discordUsername}` : u.username);
+  const mins = Math.max(1, Math.round((group.deadline - Date.now()) / 60000));
+  const hrsText = mins >= 60 ? `${(mins / 60).toFixed(1).replace(/\.0$/, "")} hr(s)` : `${mins} min`;
+  const payload = {
+    content: `ur time to pick now ${mention} (${group.name}, Round ${turn.round} • ${hrsText} left)`,
+    allowed_mentions: { parse: ["users"] }
+  };
+  fetch(webhookUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  }).catch(err => console.warn("Discord webhook ping failed:", err));
+}
+
+function saveMyDiscordProfile() {
+  if (!currentUser || currentUser.role === "admin") return;
+  const du = (document.getElementById("profDiscordUser")?.value || "").trim();
+  const uid = (document.getElementById("profDiscordUid")?.value || "").trim().replace(/[^0-9]/g, "");
+  const u = getUser(currentUser.id);
+  if (!u) return toast("Player account not found.");
+  u.discordUsername = du;
+  u.discordUid = uid;
+  currentUser.discordUsername = du;
+  currentUser.discordUid = uid;
+  saveSession(currentUser);
+  renderTabs();
+  toast("Discord info saved!");
+  saveState(toast);
+}
+
+async function adminPingUser(pid) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const u = getUser(pid);
+  if (!u) return toast("Player not found.");
+  const m = getMeta(pid);
+  const poolId = m.draftGroupId || 1;
+  const webhookUrl = poolId === 1 ? DISCORD_WEBHOOK_POOL_1 : DISCORD_WEBHOOK_POOL_2;
+  if (!webhookUrl) return toast("Discord webhook URL not set.");
+  const poolName = poolId === 1 ? "Pool_A" : "Pool_B";
+  const mention = u.discordUid
+    ? `<@${u.discordUid.replace(/[^0-9]/g, "")}>`
+    : (u.discordUsername ? `@${u.discordUsername}` : `@${u.username}`);
+  const payload = {
+    content: `ur time to pick now ${mention} (${poolName})`,
+    allowed_mentions: { parse: ["users"] }
+  };
+  try {
+    const res = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (res.ok) {
+      toast(`Pinged "${u.username}" in ${poolName}!`);
+    } else {
+      toast(`Discord ping failed (${res.status}).`);
+    }
+  } catch (err) {
+    console.warn("Admin ping error:", err);
+    toast("Discord ping failed.");
+  }
 }
