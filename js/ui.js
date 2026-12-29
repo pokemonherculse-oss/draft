@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=14";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=14";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard } from "./state.js?v=14";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=15";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=15";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard } from "./state.js?v=15";
 
 export function viewAdmin(el) {
   const ps = getPlayers(), full = ps.length === MAX_PLAYERS;
@@ -261,7 +261,7 @@ export function viewPlayersPicks(el) {
       <div class="card-header">
         <div>
           <h2>Players Picks (All 32 Rosters)</h2>
-          <div class="card-sub">4×8 grid layout (8 across, 4 down). Search by player name or filter by Pool A / Pool B.</div>
+          <div class="card-sub">4 across × 8 down grid layout. Search by player name or filter by Pool A / Pool B.</div>
         </div>
         <div class="badge b-blue" id="picksCountBadge">0 players</div>
       </div>
