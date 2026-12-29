@@ -1209,15 +1209,14 @@ async function togglePauseDraft(gid) {
   const g = state.draftGroups.find(x => x.id === gid);
   if (!g || !g.draftStarted || g.draftComplete) return;
   if (g.draftPaused) {
-    const rem = typeof g.pausedRemainingMs === "number" && g.pausedRemainingMs > 0
-      ? g.pausedRemainingMs
-      : pickDurationMs(getSnakeTurn(g.draftOrder, g.pickIndex).playerId);
+    const turn = getSnakeTurn(g.draftOrder, g.pickIndex);
+    const freshMs = turn ? pickDurationMs(turn.playerId) : LATER_PICK_MS;
     g.draftPaused = false;
-    g.deadline = Date.now() + rem;
+    g.deadline = Date.now() + freshMs;
     g.pausedRemainingMs = null;
     if (processAutoDraftQueue(g) && !g.draftComplete) sendDiscordTurnPing(g);
     await saveState(toast);
-    toast(`${g.name} timer resumed!`);
+    toast(`${g.name} timer restarted! (${fmtTime(freshMs)} for current turn in snake order)`);
   } else {
     g.draftPaused = true;
     g.pausedRemainingMs = g.deadline ? Math.max(0, g.deadline - Date.now()) : 0;
