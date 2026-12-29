@@ -159,12 +159,12 @@ export function viewPlayerDraft(el, currentUser) {
       <div class="kpi"><div class="kpi-label">Budget Left</div><div class="kpi-val">${BUDGET-m.pointsSpent} <span style="font-size:1rem;color:var(--text-dim);">pts</span></div><div class="kpi-bar"><span style="width:${BUDGET-m.pointsSpent}%;"></span></div></div>
     </div>
     ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • ${m.roster.length===0?'1st pick: 6 hrs':'Later picks: 2 hrs'}</div><div style="font-size:1.25rem;font-weight:800;">${isMine?'⚡ IT IS YOUR TURN TO DRAFT':getUser(turn.playerId).username+' is picking...'}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:`<div class="card"><div class="card-sub">${g.draftComplete?'Draft complete! Check your 12-slot roster.':'Waiting for Admin to start the draft.'}</div></div>`}
-    ${isMine?`<div class="card"><div class="card-header"><h2>Make Your Draft Pick</h2><span class="badge b-green"><span class="live-dot" style="background:#34d399;box-shadow:0 0 8px #34d399;"></span> YOUR TURN</span></div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="pickName" list="monList" placeholder="Type Pokémon name..." oninput="previewPick()" /><datalist id="monList">${(() => { const _taken = getDraftedInPool(g.id); return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p=>`<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join(""); })()}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="pickPass" type="password" placeholder="Enter your password" /></div></div><div id="pickPreview"></div><button class="btn btn-success" style="margin-top:14px;" onclick="submitPick()">Confirm Selection</button></div>`:""}
+
     <div class="card queue-card">
       <div class="card-header">
         <div>
           <h2>My Draft Queue (Max 15 Slots)</h2>
-          <div class="card-sub">Highest priority (#1) is auto-drafted if another player takes your pick or when you use Auto-Pick. Taken Pokémon vanish automatically and the next one moves up.</div>
+          <div class="card-sub">When your turn timer starts, your #1 queued Pokémon is auto-drafted immediately with no password needed. Remaining queued Pokémon stay in place and taken ones vanish automatically.</div>
         </div>
         <span class="badge b-purple mono">${((m.queue || []).filter(n => !getDraftedInPool(g.id).has(n.toLowerCase()))).length} / 15</span>
       </div>
@@ -177,7 +177,6 @@ export function viewPlayerDraft(el, currentUser) {
             .map(p => `<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join("");
         })()}</datalist>
         <button class="btn btn-success btn-sm" onclick="addToQueue()">+ Add to Queue</button>
-        ${isMine ? `<button class="btn btn-warning btn-sm" onclick="pickTopFromQueue()">Draft #1 Priority</button>` : ""}
       </div>
       <div class="queue-list">
         ${(() => {

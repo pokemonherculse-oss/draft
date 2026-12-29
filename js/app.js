@@ -540,6 +540,19 @@ initFirebase(
       const refreshed = state.users.find(u => u.id === currentUser.id);
       if (refreshed) currentUser = refreshed;
     }
+    // Auto-draft #1 queued Pokemon immediately if a pool's active turn timer is running
+    if (Array.isArray(state.draftGroups)) {
+      let anyAutoDrafted = false;
+      state.draftGroups.forEach(g => {
+        if (g.draftStarted && !g.draftComplete && !g.paused) {
+          if (processAutoDraftQueue(g)) {
+            anyAutoDrafted = true;
+            if (!g.draftComplete) sendDiscordTurnPing(g);
+          }
+        }
+      });
+      if (anyAutoDrafted) saveState(() => {});
+    }
     if (currentUser) renderTabs();
   },
   (adminUser) => {
