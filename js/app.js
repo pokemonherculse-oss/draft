@@ -275,9 +275,10 @@ async function startDraft(gid) {
   g.draftComplete = false;
   g.pickIndex = firstIdx;
   g.deadline = Date.now() + pickDurationMs(turn.playerId);
+  processAutoDraftQueue(g);
   renderTabs();
   toast(`${g.name} draft live! First pick: 6 hrs.`);
-  sendDiscordTurnPing(g);
+  if (!g.draftComplete) sendDiscordTurnPing(g);
   saveState(toast);
 }
 
@@ -292,7 +293,8 @@ async function skipTurn(gid) {
   } else {
     g.pickIndex = nxt;
     g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
-    sendDiscordTurnPing(g);
+    processAutoDraftQueue(g);
+    if (!g.draftComplete) sendDiscordTurnPing(g);
   }
   saveState(toast);
   toast("Turn skipped.");
@@ -485,7 +487,8 @@ function submitPick() {
   } else {
     g.pickIndex = nxt;
     g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
-    sendDiscordTurnPing(g);
+    processAutoDraftQueue(g);
+    if (!g.draftComplete) sendDiscordTurnPing(g);
   }
   saveState(toast);
   toast(`Drafted ${mon.name} (${mon.points} pts)!`);
@@ -1124,6 +1127,57 @@ function pickTopFromQueue() {
     previewPick();
     toast(`Loaded #1 priority (${topName}) — enter your password and click Confirm Selection!`);
   }
+}
+
+
+function processAutoDraftQueue(g) {
+  let safety = 0;
+  let draftedAny = false;
+  while (g && g.draftStarted && !g.draftComplete && safety < 50) {
+    safety++;
+    const turn = getSnakeTurn(g.draftOrder, g.pickIndex);
+    if (!turn || !turn.playerId) break;
+    const pid = turn.playerId;
+    const m = getMeta(pid);
+    if (!m || !Array.isArray(m.queue) || m.queue.length === 0) break;
+    if (m.roster.length >= MAX_PICK_MONS) break;
+    const taken = getDraftedInPool(g.id);
+    // Prune already-taken mons from this player's queue without clearing the rest
+    m.queue = m.queue.filter(n => !taken.has(n.toLowerCase()));
+    if (m.queue.length === 0) break;
+    // Find the first queued Pokémon that fits the remaining budget
+    let chosenIdx = -1;
+    let chosenMon = null;
+    for (let i = 0; i < m.queue.length; i++) {
+      const candidate = POKEMON_MAP[m.queue[i].toLowerCase()];
+      if (candidate && !taken.has(candidate.name.toLowerCase()) && m.pointsSpent + candidate.points <= BUDGET) {
+        chosenIdx = i;
+        chosenMon = candidate;
+        break;
+      }
+    }
+    if (!chosenMon) break;
+    // Draft the chosen mon and remove only that mon from the pool's queues (remaining stay!)
+    m.roster.push({ ...chosenMon });
+    m.pointsSpent += chosenMon.points;
+    m.queue.splice(chosenIdx, 1);
+    pruneTakenFromPoolQueues(g.id, chosenMon.name.toLowerCase());
+    draftedAny = true;
+    const u = getUser(pid);
+    toast(`Auto-drafted ${chosenMon.name} (${chosenMon.points} pts) for ${u ? u.username : "Player"} from queue!`);
+    // Advance to the next eligible turn
+    const nxt = findNextEligible(g, g.pickIndex + 1);
+    if (nxt === -1) {
+      g.draftComplete = true;
+      g.deadline = null;
+      g.pickIndex = -1;
+      break;
+    } else {
+      g.pickIndex = nxt;
+      g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+    }
+  }
+  return draftedAny;
 }
 
 async function togglePauseDraft(gid) {
