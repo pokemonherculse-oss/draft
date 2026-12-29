@@ -473,6 +473,7 @@ function submitPick() {
   if (!mon) return toast("Pokémon not found.");
   const m = getMeta(currentUser.id);
   const g = state.draftGroups.find(x => x.id === m.draftGroupId);
+  if (!g || g.draftPaused) return toast("Draft timer is stopped. Picking is disabled.");
   if (m.roster.length >= MAX_PICK_MONS) return toast("Max 10 drafted Pokémon reached.");
   if (m.pointsSpent + mon.points > BUDGET) return toast("Not enough budget left.");
   if (getDraftedInPool(g.id).has(mon.name.toLowerCase())) return toast(`${mon.name} already drafted.`);
@@ -544,7 +545,7 @@ initFirebase(
     if (Array.isArray(state.draftGroups)) {
       let anyAutoDrafted = false;
       state.draftGroups.forEach(g => {
-        if (g.draftStarted && !g.draftComplete && !g.paused) {
+        if (g.draftStarted && !g.draftComplete && !g.draftPaused) {
           if (processAutoDraftQueue(g)) {
             anyAutoDrafted = true;
             if (!g.draftComplete) sendDiscordTurnPing(g);
@@ -1090,7 +1091,7 @@ async function addToQueue() {
   q.push(mon.name);
   m.queue = q;
   input.value = "";
-  const turn = g.draftStarted && !g.draftComplete && !g.paused ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
+  const turn = g.draftStarted && !g.draftComplete && !g.draftPaused ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
   if (turn && turn.playerId === currentUser.id) {
     const drafted = processAutoDraftQueue(g);
     if (drafted && !g.draftComplete) sendDiscordTurnPing(g);
@@ -1153,9 +1154,10 @@ function pickTopFromQueue() {
 
 
 function processAutoDraftQueue(g) {
+  if (!g || g.draftPaused) return false;
   let safety = 0;
   let draftedAny = false;
-  while (g && g.draftStarted && !g.draftComplete && safety < 50) {
+  while (g && g.draftStarted && !g.draftComplete && !g.draftPaused && safety < 50) {
     safety++;
     const turn = getSnakeTurn(g.draftOrder, g.pickIndex);
     if (!turn || !turn.playerId) break;
@@ -1213,6 +1215,7 @@ async function togglePauseDraft(gid) {
     g.draftPaused = false;
     g.deadline = Date.now() + rem;
     g.pausedRemainingMs = null;
+    if (processAutoDraftQueue(g) && !g.draftComplete) sendDiscordTurnPing(g);
     await saveState(toast);
     toast(`${g.name} timer resumed!`);
   } else {
