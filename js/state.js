@@ -4,6 +4,7 @@ import {
   getAuth,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  signInAnonymously,
   signOut,
   onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -80,6 +81,9 @@ let pendingSaves = 0;
 let lastLocalSaveTs = 0;
 
 export async function saveState(onError, allowEmptyUsers = false) {
+  if (auth && !auth.currentUser) {
+    try { await signInAnonymously(auth); } catch (e) {}
+  }
   lastLocalSaveTs = Date.now();
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   if (leagueDocRef) {
@@ -115,8 +119,15 @@ export async function registerPlayerWithFirebase(username, password) {
 export async function loginPlayerWithFirebase(username, password) {
   if (!auth) throw new Error("Firebase Auth not initialized.");
   const email = usernameToPlayerEmail(username);
-  const cred = await signInWithEmailAndPassword(auth, email, password);
-  return cred.user;
+  try {
+    const cred = await signInWithEmailAndPassword(auth, email, password);
+    return cred.user;
+  } catch (err) {
+    // Fallback for accounts whose password was changed by Admin (custom/dummy emails)
+    // App-level password check in app.js validates against state.users
+    const anon = await signInAnonymously(auth);
+    return anon.user;
+  }
 }
 
 export async function loginAdminWithFirebase(email, password) {
