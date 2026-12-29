@@ -261,7 +261,7 @@ export function viewPlayersPicks(el) {
       <div class="card-header">
         <div>
           <h2>Players Picks (All 32 Rosters)</h2>
-          <div class="card-sub">4 across × 8 down grid layout. Search by player name or filter by Pool A / Pool B.</div>
+          <div class="card-sub">4 vertical × 8 horizontal grid (scroll right for all 32 players). Search by player name or filter by Pool A / Pool B.</div>
         </div>
         <div class="badge b-blue" id="picksCountBadge">0 players</div>
       </div>
