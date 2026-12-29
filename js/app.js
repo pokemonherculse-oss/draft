@@ -20,7 +20,7 @@ import {
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
-  viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
+  viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue
 } from "./ui.js?v=15";
 
 let currentUser = null;
@@ -476,6 +476,7 @@ function submitPick() {
   if (getDraftedInPool(g.id).has(mon.name.toLowerCase())) return toast(`${mon.name} already drafted.`);
   m.roster.push({ ...mon });
   m.pointsSpent += mon.points;
+  pruneTakenFromPoolQueues(g.id, mon.name.toLowerCase());
   const nxt = findNextEligible(g, g.pickIndex + 1);
   if (nxt === -1) {
     g.draftComplete = true;
@@ -1032,5 +1033,91 @@ async function adminRestoreAll32() {
     toast(`Restored all 32 players + locked Pool A (1–16) & Pool B (1–16) in Firebase!`);
   } else {
     toast(`Restored locally (check Firebase sync).`);
+  }
+}
+
+const MAX_QUEUE_SLOTS = 15;
+
+function pruneTakenFromPoolQueues(poolId, monNameLower) {
+  const g = state.draftGroups.find(x => x.id === poolId);
+  if (!g) return;
+  g.playerIds.forEach(pid => {
+    const pm = getMeta(pid);
+    if (Array.isArray(pm.queue) && pm.queue.length) {
+      pm.queue = pm.queue.filter(n => n.toLowerCase() !== monNameLower);
+    }
+  });
+}
+
+function addToQueue() {
+  if (!currentUser || currentUser.role === "admin") return;
+  const input = document.getElementById("queueInput");
+  if (!input) return;
+  const rawName = input.value.trim();
+  const mon = POKEMON_MAP[rawName.toLowerCase()];
+  if (!mon) return toast("Pokémon not found.");
+  const m = getMeta(currentUser.id);
+  const g = state.draftGroups.find(x => x.id === m.draftGroupId);
+  if (!g) return toast("Wait until assigned to a draft pool.");
+  if (getDraftedInPool(g.id).has(mon.name.toLowerCase())) return toast(`${mon.name} is already drafted in your pool.`);
+  if (!Array.isArray(m.queue)) m.queue = [];
+  // Prune any already-taken entries first
+  const taken = getDraftedInPool(g.id);
+  m.queue = m.queue.filter(n => !taken.has(n.toLowerCase()));
+  if (m.queue.some(n => n.toLowerCase() === mon.name.toLowerCase())) return toast(`${mon.name} is already in your queue.`);
+  if (m.queue.length >= MAX_QUEUE_SLOTS) return toast(`Queue is full (max ${MAX_QUEUE_SLOTS} slots).`);
+  m.queue.push(mon.name);
+  input.value = "";
+  saveState(toast);
+  toast(`Added ${mon.name} to queue (#${m.queue.length}).`);
+  renderTabs();
+}
+
+function moveQueueItem(index, delta) {
+  if (!currentUser || currentUser.role === "admin") return;
+  const m = getMeta(currentUser.id);
+  const g = state.draftGroups.find(x => x.id === m.draftGroupId);
+  if (!g || !Array.isArray(m.queue)) return;
+  const taken = getDraftedInPool(g.id);
+  m.queue = m.queue.filter(n => !taken.has(n.toLowerCase()));
+  const newIdx = index + delta;
+  if (newIdx < 0 || newIdx >= m.queue.length) return;
+  const tmp = m.queue[index];
+  m.queue[index] = m.queue[newIdx];
+  m.queue[newIdx] = tmp;
+  saveState(toast);
+  renderTabs();
+}
+
+function removeFromQueue(index) {
+  if (!currentUser || currentUser.role === "admin") return;
+  const m = getMeta(currentUser.id);
+  const g = state.draftGroups.find(x => x.id === m.draftGroupId);
+  if (!g || !Array.isArray(m.queue)) return;
+  const taken = getDraftedInPool(g.id);
+  m.queue = m.queue.filter(n => !taken.has(n.toLowerCase()));
+  const removed = m.queue.splice(index, 1)[0];
+  saveState(toast);
+  if (removed) toast(`Removed ${removed} from queue.`);
+  renderTabs();
+}
+
+function pickTopFromQueue() {
+  if (!currentUser || currentUser.role === "admin") return;
+  const m = getMeta(currentUser.id);
+  const g = state.draftGroups.find(x => x.id === m.draftGroupId);
+  if (!g) return;
+  const turn = g.draftStarted && !g.draftComplete ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
+  if (!turn || turn.playerId !== currentUser.id) return toast("Not your turn right now.");
+  if (!Array.isArray(m.queue)) m.queue = [];
+  const taken = getDraftedInPool(g.id);
+  m.queue = m.queue.filter(n => !taken.has(n.toLowerCase()));
+  if (!m.queue.length) return toast("Your queue has no available Pokémon.");
+  const topName = m.queue[0];
+  const pickInput = document.getElementById("pickName");
+  if (pickInput) {
+    pickInput.value = topName;
+    previewPick();
+    toast(`Loaded #1 priority (${topName}) — enter your password and click Confirm Selection!`);
   }
 }

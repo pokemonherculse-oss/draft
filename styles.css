@@ -295,3 +295,70 @@ tr.row-top3 { background: rgba(16, 185, 129, 0.07); box-shadow: inset 3px 0 0 va
   font-weight: 700;
   color: #fbbf24;
 }
+
+.queue-card {
+  margin-top: 16px;
+}
+.queue-add-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.queue-add-row input {
+  flex: 1;
+  min-width: 180px;
+}
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.queue-row.queue-top {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.08);
+}
+.queue-rank {
+  width: 28px;
+  font-weight: 800;
+  font-size: 0.85rem;
+  color: #fbbf24;
+  text-align: center;
+  flex-shrink: 0;
+}
+.queue-row.queue-top .queue-rank {
+  color: #34d399;
+}
+.queue-mon-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.queue-mon-name {
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.queue-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.queue-actions .btn-sm {
+  padding: 4px 8px;
+  font-size: 0.78rem;
+}

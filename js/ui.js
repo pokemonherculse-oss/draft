@@ -75,7 +75,7 @@ export function viewDraftBoards(el, currentUser) {
       ${turn && turnUser?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • On the clock</div><div style="font-size:1.2rem;font-weight:800;">${turnUser.username}</div></div><div class="timer-clock" data-deadline="${g.deadline}">${fmtTime(g.deadline-Date.now())}</div></div>`:""}
       <div class="table-wrap"><table><thead><tr><th>#</th><th>Player</th><th>Pts</th><th>Drafted</th>${isAdmin?'<th>Remove</th>':''}</tr></thead><tbody>${validOrder.map((pid,i)=>{
         const u = getUser(pid), m = getMeta(pid), act = turn && turn.playerId === pid;
-        return `<tr class="${act?'row-active':''}"><td><strong>${i+1}</strong></td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${pid}')">${u.username}</button> ${act?'<span class="badge b-amber"><span class="live-dot"></span> TURN</span>':''}</td><td class="mono">${m.pointsSpent}/100</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;">${m.roster.map(r=>`<span class="mon-pill" title="${r.name}">${spriteImg(r.name,"sprite-sm")}${r.points}p</span>`).join("")||'-'}</div></td>${isAdmin?`<td style="display:flex;gap:6px;"><button class="btn btn-sm" onclick="adminPingUser('${pid}')">Ping</button><button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${pid}')">Remove</button></td>`:''}</tr>`;
+        return `<tr class="${act?'row-active':''}"><td><strong>${i+1}</strong></td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${pid}')">${u.username}</button> ${act?'<span class="badge b-amber"><span class="live-dot"></span> TURN</span>':''}</td><td class="mono">${m.pointsSpent}/100</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;">${m.roster.map(r=>`<span class="mon-pill" title="${r.name}">${isAdmin ? `${r.name} ` : spriteImg(r.name,"sprite-sm")}${r.points}p</span>`).join("")||'-'}</div></td>${isAdmin?`<td style="display:flex;gap:6px;"><button class="btn btn-sm" onclick="adminPingUser('${pid}')">Ping</button><button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${pid}')">Remove</button></td>`:''}</tr>`;
       }).join("") || `<tr><td colspan="${isAdmin?5:4}" style="text-align:center;color:var(--text-dim);padding:20px;">No players in this draft pool yet.</td></tr>`}</tbody></table></div>
     </div>`;
   }).join("")}</div>`;
@@ -158,7 +158,54 @@ export function viewPlayerDraft(el, currentUser) {
       <div class="kpi"><div class="kpi-label">Budget Left</div><div class="kpi-val">${BUDGET-m.pointsSpent} <span style="font-size:1rem;color:var(--text-dim);">pts</span></div><div class="kpi-bar"><span style="width:${BUDGET-m.pointsSpent}%;"></span></div></div>
     </div>
     ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • ${m.roster.length===0?'1st pick: 6 hrs':'Later picks: 2 hrs'}</div><div style="font-size:1.25rem;font-weight:800;">${isMine?'⚡ IT IS YOUR TURN TO DRAFT':getUser(turn.playerId).username+' is picking...'}</div></div><div class="timer-clock" data-deadline="${g.deadline}">${fmtTime(g.deadline-Date.now())}</div></div>`:`<div class="card"><div class="card-sub">${g.draftComplete?'Draft complete! Check your 12-slot roster.':'Waiting for Admin to start the draft.'}</div></div>`}
-    ${isMine?`<div class="card"><div class="card-header"><h2>Make Your Draft Pick</h2><span class="badge b-green"><span class="live-dot" style="background:#34d399;box-shadow:0 0 8px #34d399;"></span> YOUR TURN</span></div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="pickName" list="monList" placeholder="Type Pokémon name..." oninput="previewPick()" /><datalist id="monList">${(() => { const _taken = getDraftedInPool(g.id); return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p=>`<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join(""); })()}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="pickPass" type="password" placeholder="Enter your password" /></div></div><div id="pickPreview"></div><button class="btn btn-success" style="margin-top:14px;" onclick="submitPick()">Confirm Selection</button></div>`:""}`;
+    ${isMine?`<div class="card"><div class="card-header"><h2>Make Your Draft Pick</h2><span class="badge b-green"><span class="live-dot" style="background:#34d399;box-shadow:0 0 8px #34d399;"></span> YOUR TURN</span></div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="pickName" list="monList" placeholder="Type Pokémon name..." oninput="previewPick()" /><datalist id="monList">${(() => { const _taken = getDraftedInPool(g.id); return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p=>`<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join(""); })()}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="pickPass" type="password" placeholder="Enter your password" /></div></div><div id="pickPreview"></div><button class="btn btn-success" style="margin-top:14px;" onclick="submitPick()">Confirm Selection</button></div>`:""}
+    <div class="card queue-card">
+      <div class="card-header">
+        <div>
+          <h2>My Draft Queue (Max 15 Slots)</h2>
+          <div class="card-sub">Highest priority (#1) is auto-drafted if another player takes your pick or when you use Auto-Pick. Taken Pokémon vanish automatically and the next one moves up.</div>
+        </div>
+        <span class="badge b-purple mono">${((m.queue || []).filter(n => !getDraftedInPool(g.id).has(n.toLowerCase()))).length} / 15</span>
+      </div>
+      <div class="queue-add-row">
+        <input id="queueInput" list="queueMonList" placeholder="Search & add Pokémon to queue..." />
+        <datalist id="queueMonList">${(() => {
+          const _taken = getDraftedInPool(g.id);
+          const _inQ = new Set((m.queue || []).map(x => x.toLowerCase()));
+          return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase()) && !_inQ.has(p.name.toLowerCase()))
+            .map(p => `<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join("");
+        })()}</datalist>
+        <button class="btn btn-success btn-sm" onclick="addToQueue()">+ Add to Queue</button>
+        ${isMine ? `<button class="btn btn-warning btn-sm" onclick="pickTopFromQueue()">Draft #1 Priority</button>` : ""}
+      </div>
+      <div class="queue-list">
+        ${(() => {
+          const _taken = getDraftedInPool(g.id);
+          const q = (m.queue || []).filter(n => !_taken.has(n.toLowerCase()));
+          if (!q.length) return `<div style="padding:14px;text-align:center;color:var(--text-dim);font-size:0.86rem;">Your queue is empty. Add up to 15 backup Pokémon in priority order.</div>`;
+          return q.map((name, i) => {
+            const pObj = POKEMON_POOL.find(x => x.name.toLowerCase() === name.toLowerCase());
+            const pts = pObj ? pObj.points : "?";
+            return `
+              <div class="queue-row ${i === 0 ? "queue-top" : ""}">
+                <span class="queue-rank">#${i + 1}</span>
+                <div class="queue-mon-info">
+                  ${spriteImg(name, "sprite-sm")}
+                  <span class="queue-mon-name">${name}</span>
+                  <span class="badge ${i === 0 ? "b-green" : "b-blue"} mono">${pts}p</span>
+                  ${i === 0 ? `<span class="badge b-green" style="font-size:0.65rem;">NEXT UP</span>` : ""}
+                </div>
+                <div class="queue-actions">
+                  <button class="btn btn-secondary btn-sm" ${i === 0 ? "disabled" : ""} onclick="moveQueueItem(${i}, -1)" title="Move up">▲</button>
+                  <button class="btn btn-secondary btn-sm" ${i === q.length - 1 ? "disabled" : ""} onclick="moveQueueItem(${i}, 1)" title="Move down">▼</button>
+                  <button class="btn btn-danger btn-sm" onclick="removeFromQueue(${i})" title="Remove">✕</button>
+                </div>
+              </div>
+            `;
+          }).join("");
+        })()}
+      </div>
+    </div>`;
 }
 
 export function viewPlayerRoster(el, currentUser) {
@@ -209,7 +256,7 @@ export function renderPoolRows() {
   document.getElementById("poolRows").innerHTML = POKEMON_POOL
     .filter(p => !taken.has(p.name.toLowerCase()))
     .filter(p => (!t || String(p.points) === t) && (!q || p.name.toLowerCase().includes(q) || p.types.toLowerCase().includes(q)))
-    .map(p => `<tr><td><div class="mon-cell">${spriteImg(p.name)}<strong>${p.name}</strong></div></td><td><span class="badge b-blue mono">${p.points} pts</span></td><td>${renderTypes(p.types)}</td></tr>`)
+    .map(p => `<tr><td><div class="mon-cell">${_activePoolUser && _activePoolUser.role === "admin" ? "" : spriteImg(p.name)}<strong>${p.name}</strong></div></td><td><span class="badge b-blue mono">${p.points} pts</span></td><td>${renderTypes(p.types)}</td></tr>`)
     .join("");
 }
 export function viewAllPlayerNames(el) {
