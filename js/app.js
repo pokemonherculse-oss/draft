@@ -257,10 +257,21 @@ async function rollDraftOrders() {
 async function startDraft(gid) {
   if (!(await requireAdminPassword("start the draft"))) return;
   const g = state.draftGroups.find(x => x.id === gid);
+  if (!g || !Array.isArray(g.draftOrder) || g.draftOrder.length === 0) {
+    return toast("No players in this draft pool yet.");
+  }
+  const firstIdx = findNextEligible(g, 0);
+  if (firstIdx === -1) {
+    return toast("No eligible players left to draft in this pool.");
+  }
+  const turn = getSnakeTurn(g.draftOrder, firstIdx);
+  if (!turn || !turn.playerId) {
+    return toast("Could not determine first pick. Check draft order.");
+  }
   g.draftStarted = true;
   g.draftComplete = false;
-  g.pickIndex = findNextEligible(g, 0);
-  g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, g.pickIndex).playerId);
+  g.pickIndex = firstIdx;
+  g.deadline = Date.now() + pickDurationMs(turn.playerId);
   renderTabs();
   toast(`${g.name} draft live! First pick: 6 hrs.`);
   sendDiscordTurnPing(g);
@@ -500,7 +511,7 @@ Object.assign(window, {
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
   generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
-  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser, adminSetDiscord, openDiscordModal, saveDiscordModal
+  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal
 });
 
 // Instant load from cached session (no login prompt on refresh)
@@ -922,4 +933,63 @@ async function adminSetDiscord(pid) {
   renderTabs();
   toast(`Saved Discord info for "${u.username}".`);
   saveState(toast);
+}
+
+async function adminRestoreAll32() {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const recovered = [
+    { id: "T5REU2Y0VfXTgy4HrmRe4nfxHSg1", authUid: "T5REU2Y0VfXTgy4HrmRe4nfxHSg1", username: "sasuke", role: "player" },
+    { id: "tIWcxEH601UDKRY3tZYSjBHAVCl1", authUid: "tIWcxEH601UDKRY3tZYSjBHAVCl1", username: "sairo", role: "player" },
+    { id: "vhVCDkvhpAMYPesUxf5rhfLpf4J2", authUid: "vhVCDkvhpAMYPesUxf5rhfLpf4J2", username: "narutouzumaki98", role: "player" },
+    { id: "mWL5KmkD98OtdrEPnAcRTL65zuB2", authUid: "mWL5KmkD98OtdrEPnAcRTL65zuB2", username: "chetry", role: "player" },
+    { id: "aPqIgDdNTeXxDtsgPikk0v1zsNd2", authUid: "aPqIgDdNTeXxDtsgPikk0v1zsNd2", username: "Samsai", role: "player" },
+    { id: "DQs2yIIXhohMx3vu6f0n6xcDDc13", authUid: "DQs2yIIXhohMx3vu6f0n6xcDDc13", username: "Lucifer7359", role: "player" },
+    { id: "SBflSoW7tPgSvwcbNdO7oFkpVvv2", authUid: "SBflSoW7tPgSvwcbNdO7oFkpVvv2", username: "HumraN", role: "player" },
+    { id: "koTNgN6WyNY4Tw8GGdMuqmZ0MTi2", authUid: "koTNgN6WyNY4Tw8GGdMuqmZ0MTi2", username: "Yugch8", role: "player" },
+    { id: "22CFzJcW0agGDUec8m7gtccIw2K3", authUid: "22CFzJcW0agGDUec8m7gtccIw2K3", username: "EmperorAry", role: "player" },
+    { id: "7sVIDV7NJqR2krRNkXnphMsTCve2", authUid: "7sVIDV7NJqR2krRNkXnphMsTCve2", username: "Jimskuli", role: "player" },
+    { id: "DeSgWATX4pP98ejaG1HHJjsewSo2", authUid: "DeSgWATX4pP98ejaG1HHJjsewSo2", username: "Prabulu", role: "player" },
+    { id: "9Dr3r6NaSBgDVrCFVUQIStpMJq12", authUid: "9Dr3r6NaSBgDVrCFVUQIStpMJq12", username: "RAJVIKRAMOP", role: "player" },
+    { id: "VUoscBXtlyNuVn67iXqLMmNUusc2", authUid: "VUoscBXtlyNuVn67iXqLMmNUusc2", username: "Gauravgc", role: "player" },
+    { id: "iOqaQJvvAjZo8GhFTp9VERVjqmB2", authUid: "iOqaQJvvAjZo8GhFTp9VERVjqmB2", username: "Red", role: "player" },
+    { id: "BcnjdyJEITN3cajTot7tSvQrVz73", authUid: "BcnjdyJEITN3cajTot7tSvQrVz73", username: "Karan Jot", role: "player" },
+    { id: "zG055HTTeUeAntqcSxosdayDVVl1", authUid: "zG055HTTeUeAntqcSxosdayDVVl1", username: "Sohamtoogood", role: "player" },
+    { id: "9I5t8GGyyzcZ2YB7jrESaFV7Qco1", authUid: "9I5t8GGyyzcZ2YB7jrESaFV7Qco1", username: "R3AL", role: "player" },
+    { id: "PaUyZte3zwQQbDDcEsZtiU9mwgN2", authUid: "PaUyZte3zwQQbDDcEsZtiU9mwgN2", username: "Vissu", role: "player" },
+    { id: "W3q8FxEtrig7HoN1jcpsJZx0yCg2", authUid: "W3q8FxEtrig7HoN1jcpsJZx0yCg2", username: "Cloud", role: "player" },
+    { id: "yxBTqF4ux6P4K3GdFaEVqNpjdRh1", authUid: "yxBTqF4ux6P4K3GdFaEVqNpjdRh1", username: "lixard", role: "player" },
+    { id: "zohBEPfsNoRJcalKiCxn54wQz252", authUid: "zohBEPfsNoRJcalKiCxn54wQz252", username: "Love", role: "player" },
+    { id: "Zb7NxiWUoXNuZg5N1mLJo5GIxrY2", authUid: "Zb7NxiWUoXNuZg5N1mLJo5GIxrY2", username: "Sparrow", role: "player" },
+    { id: "D5L5GrZWreeKjQHDCJIXnOzepQE3", authUid: "D5L5GrZWreeKjQHDCJIXnOzepQE3", username: "WantingEiffel", role: "player" },
+    { id: "obwqVrD3afSzLNELhIakUssO2du1", authUid: "obwqVrD3afSzLNELhIakUssO2du1", username: "Frankenstein", role: "player" },
+    { id: "WLG0ZtDBJJQHGL2kIAgWcddMURg1", authUid: "WLG0ZtDBJJQHGL2kIAgWcddMURg1", username: "Grenade29", role: "player" },
+    { id: "4iE7myyyZxdBa8qzPCRemUmc0zO2", authUid: "4iE7myyyZxdBa8qzPCRemUmc0zO2", username: "SANJI", role: "player" },
+    { id: "utJcYVDDV6XajvYPKEQ2Dy0p4023", authUid: "utJcYVDDV6XajvYPKEQ2Dy0p4023", username: "INSANESPIDER", role: "player" },
+    { id: "M7TYkd5aSZS64n76yMg4PDqSZfD2", authUid: "M7TYkd5aSZS64n76yMg4PDqSZfD2", username: "Army", role: "player" },
+    { id: "ogDm8Pf4owYoKrhTHgXkW5cbhm32", authUid: "ogDm8Pf4owYoKrhTHgXkW5cbhm32", username: "TAG2Y2", role: "player" },
+    { id: "OXcfQSeT3XO2WlDtcpvJdRpIPSA2", authUid: "OXcfQSeT3XO2WlDtcpvJdRpIPSA2", username: "Grookeygreninja", role: "player" },
+    { id: "rbuYsS7T7fO9FBLoKBzvXnwqwdF2", authUid: "rbuYsS7T7fO9FBLoKBzvXnwqwdF2", username: "DeadDragon", role: "player" },
+    { id: "pTR94PoOSiUAOu9ombT5J3ZZFLl2", authUid: "pTR94PoOSiUAOu9ombT5J3ZZFLl2", username: "Rishit", role: "player" }
+  ];
+  let added = 0;
+  if (!Array.isArray(state.users)) state.users = [];
+  if (!state.playersMeta) state.playersMeta = {};
+  recovered.forEach(p => {
+    const exists = state.users.some(u => u.id === p.id || u.authUid === p.authUid);
+    if (!exists) {
+      state.users.push(p);
+      added++;
+    }
+    if (!state.playersMeta[p.id]) {
+      state.playersMeta[p.id] = { draftGroupId: null, orderNo: null, battleGroupId: null, pointsSpent: 0, roster: [], wins: 0, losses: 0 };
+    }
+  });
+  updateRegCounter();
+  renderTabs();
+  const ok = await saveState(toast);
+  if (ok) {
+    toast(`Restored ${added} player(s) — total ${getPlayers().length}/32 synced to Firebase!`);
+  } else {
+    toast(`Restored ${added} locally (check Firebase sync).`);
+  }
 }

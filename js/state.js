@@ -79,13 +79,19 @@ export function usernameToPlayerEmail(username) {
 let pendingSaves = 0;
 let lastLocalSaveTs = 0;
 
-export async function saveState(onError) {
+export async function saveState(onError, allowEmptyUsers = false) {
   lastLocalSaveTs = Date.now();
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   if (leagueDocRef) {
+    // Safety guard: never wipe Firestore users array accidentally
+    if (!allowEmptyUsers && (!Array.isArray(state.users) || state.users.length === 0)) {
+      console.warn("Blocked Firestore save: state.users is empty.");
+      if (onError) onError("Save blocked to protect players (user list is empty).");
+      return false;
+    }
     pendingSaves++;
     try {
-      await setDoc(leagueDocRef, state);
+      await setDoc(leagueDocRef, state, { merge: true });
       return true;
     } catch (err) {
       console.error("Firebase save error:", err);
