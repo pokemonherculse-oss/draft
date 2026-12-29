@@ -158,7 +158,7 @@ export function viewPlayerDraft(el, currentUser) {
       <div class="kpi"><div class="kpi-label">Budget Left</div><div class="kpi-val">${BUDGET-m.pointsSpent} <span style="font-size:1rem;color:var(--text-dim);">pts</span></div><div class="kpi-bar"><span style="width:${BUDGET-m.pointsSpent}%;"></span></div></div>
     </div>
     ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • ${m.roster.length===0?'1st pick: 6 hrs':'Later picks: 2 hrs'}</div><div style="font-size:1.25rem;font-weight:800;">${isMine?'⚡ IT IS YOUR TURN TO DRAFT':getUser(turn.playerId).username+' is picking...'}</div></div><div class="timer-clock" data-deadline="${g.deadline}">${fmtTime(g.deadline-Date.now())}</div></div>`:`<div class="card"><div class="card-sub">${g.draftComplete?'Draft complete! Check your 12-slot roster.':'Waiting for Admin to start the draft.'}</div></div>`}
-    ${isMine?`<div class="card"><div class="card-header"><h2>Make Your Draft Pick</h2><span class="badge b-green"><span class="live-dot" style="background:#34d399;box-shadow:0 0 8px #34d399;"></span> YOUR TURN</span></div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="pickName" list="monList" placeholder="Type Pokémon name..." oninput="previewPick()" /><datalist id="monList">${POKEMON_POOL.map(p=>`<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join("")}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="pickPass" type="password" placeholder="Enter your password" /></div></div><div id="pickPreview"></div><button class="btn btn-success" style="margin-top:14px;" onclick="submitPick()">Confirm Selection</button></div>`:""}`;
+    ${isMine?`<div class="card"><div class="card-header"><h2>Make Your Draft Pick</h2><span class="badge b-green"><span class="live-dot" style="background:#34d399;box-shadow:0 0 8px #34d399;"></span> YOUR TURN</span></div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="pickName" list="monList" placeholder="Type Pokémon name..." oninput="previewPick()" /><datalist id="monList">${(() => { const _taken = getDraftedInPool(g.id); return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p=>`<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join(""); })()}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="pickPass" type="password" placeholder="Enter your password" /></div></div><div id="pickPreview"></div><button class="btn btn-success" style="margin-top:14px;" onclick="submitPick()">Confirm Selection</button></div>`:""}`;
 }
 
 export function viewPlayerRoster(el, currentUser) {
@@ -185,15 +185,29 @@ export function viewPlayerMatchup(el, currentUser) {
   }).join("");
 }
 
-export function viewPool(el) {
-  el.innerHTML = `<div class="card"><div class="card-header"><h2>Pokémon Pool (365 Pokémon)</h2></div><div class="grid-2" style="margin-bottom:14px;"><input id="pSearch" placeholder="Search name or type..." oninput="renderPoolRows()" /><select id="pTier" onchange="renderPoolRows()"><option value="">All Point Tiers (1–20)</option>${Array.from({length:20},(_,i)=>20-i).map(p=>`<option value="${p}">${p} pts</option>`).join("")}</select></div><div class="table-wrap" style="max-height:580px;overflow-y:auto;"><table><thead><tr><th>Pokémon</th><th>Points</th><th>Types</th></tr></thead><tbody id="poolRows"></tbody></table></div></div>`;
+let _activePoolUser = null;
+
+export function viewPool(el, currentUser) {
+  if (currentUser !== undefined) _activePoolUser = currentUser;
+  const m = _activePoolUser && _activePoolUser.role !== "admin" ? getMeta(_activePoolUser.id) : null;
+  const poolId = m && m.draftGroupId ? m.draftGroupId : null;
+  const taken = poolId ? getDraftedInPool(poolId) : new Set();
+  const availCount = POKEMON_POOL.filter(p => !taken.has(p.name.toLowerCase())).length;
+  const subtitle = poolId
+    ? `<div class="card-sub">Showing ${availCount} available Pokémon for ${poolId === 1 ? "Pool A" : "Pool B"} (already picked Pokémon are hidden).</div>`
+    : `<div class="card-sub">All ${POKEMON_POOL.length} Pokémon in the draft pool.</div>`;
+  el.innerHTML = `<div class="card"><div class="card-header"><div><h2>Pokémon Pool (${availCount} Available)</h2>${subtitle}</div></div><div class="grid-2" style="margin-bottom:14px;"><input id="pSearch" placeholder="Search name or type..." oninput="renderPoolRows()" /><select id="pTier" onchange="renderPoolRows()"><option value="">All Point Tiers (1–20)</option>${Array.from({length:20},(_,i)=>20-i).map(p=>`<option value="${p}">${p} pts</option>`).join("")}</select></div><div class="table-wrap" style="max-height:580px;overflow-y:auto;"><table><thead><tr><th>Pokémon</th><th>Points</th><th>Types</th></tr></thead><tbody id="poolRows"></tbody></table></div></div>`;
   renderPoolRows();
 }
 
 export function renderPoolRows() {
   const q = (document.getElementById("pSearch")?.value || "").toLowerCase();
   const t = document.getElementById("pTier")?.value || "";
+  const m = _activePoolUser && _activePoolUser.role !== "admin" ? getMeta(_activePoolUser.id) : null;
+  const poolId = m && m.draftGroupId ? m.draftGroupId : null;
+  const taken = poolId ? getDraftedInPool(poolId) : new Set();
   document.getElementById("poolRows").innerHTML = POKEMON_POOL
+    .filter(p => !taken.has(p.name.toLowerCase()))
     .filter(p => (!t || String(p.points) === t) && (!q || p.name.toLowerCase().includes(q) || p.types.toLowerCase().includes(q)))
     .map(p => `<tr><td><div class="mon-cell">${spriteImg(p.name)}<strong>${p.name}</strong></div></td><td><span class="badge b-blue mono">${p.points} pts</span></td><td>${renderTypes(p.types)}</td></tr>`)
     .join("");

@@ -222,7 +222,7 @@ function renderTabs() {
   if (currentTab === "my_roster") return viewPlayerRoster(b, currentUser);
   if (currentTab === "my_matchup") return viewPlayerMatchup(b, currentUser);
   if (currentTab === "players_picks") return viewPlayersPicks(b);
-  if (currentTab === "pool") return viewPool(b);
+  if (currentTab === "pool") return viewPool(b, currentUser);
   if (currentTab === "discord_pings") return viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch(b, currentUser);
 }
 
