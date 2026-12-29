@@ -1077,6 +1077,15 @@ async function addToQueue() {
   q.push(mon.name);
   m.queue = q;
   input.value = "";
+  const turn = g.draftStarted && !g.draftComplete && !g.paused ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
+  if (turn && turn.playerId === currentUser.id) {
+    const drafted = processAutoDraftQueue(g);
+    if (drafted && !g.draftComplete) sendDiscordTurnPing(g);
+    await saveState(toast);
+    if (!drafted) toast(`Added ${mon.name} to queue (#${q.length}).`);
+    renderTabs();
+    return;
+  }
   await saveState(toast);
   toast(`Added ${mon.name} to queue (#${q.length}).`);
   renderTabs();
