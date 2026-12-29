@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=16";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=16";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=16";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=17";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=17";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=17";
 
 export function viewAdmin(el) {
   const ps = getPlayers(), full = ps.length === MAX_PLAYERS;
@@ -31,10 +31,11 @@ export function viewAdmin(el) {
     <div class="grid-2">
       ${state.draftGroups.map(g => `
         <div class="card">
-          <div class="card-header"><h2>${g.name}</h2><span class="badge ${g.draftComplete?'b-green':g.draftStarted?'b-amber':'b-blue'}">${g.draftStarted&&!g.draftComplete?'<span class="live-dot"></span> ':''}${g.draftComplete?'COMPLETE':g.draftStarted?'LIVE DRAFT':'WAITING'}</span></div>
+          <div class="card-header"><h2>${g.name}</h2><span class="badge ${g.draftComplete?'b-green':g.draftStarted?'b-amber':'b-blue'}">${g.draftStarted&&!g.draftComplete?'<span class="live-dot"></span> ':''}${g.draftComplete?'COMPLETE':g.draftPaused?'PAUSED':g.draftStarted?'LIVE DRAFT':'WAITING'}</span></div>
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
             <button class="btn btn-success" ${g.playerIds.length>=2&&!g.draftStarted?'':'disabled'} onclick="startDraft(${g.id})">Start Draft</button>
             <button class="btn btn-secondary" ${g.draftStarted&&!g.draftComplete?'':'disabled'} onclick="skipTurn(${g.id})">Skip Turn</button>
+            <button class="btn ${g.draftPaused?'btn-success':'btn-warning'}" ${g.draftStarted&&!g.draftComplete?'':'disabled'} onclick="togglePauseDraft(${g.id})">${g.draftPaused?'Resume Timer':'Stop Timer'}</button>
           </div>
         </div>
       `).join("")}
@@ -72,7 +73,7 @@ export function viewDraftBoards(el, currentUser) {
     const turnUser = turn ? getUser(turn.playerId) : null;
     return `<div class="card">
       <div class="card-header"><h2>${g.name} (${validOrder.length})</h2><span class="badge b-blue">Snake Order</span></div>
-      ${turn && turnUser?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • On the clock</div><div style="font-size:1.2rem;font-weight:800;">${turnUser.username}</div></div><div class="timer-clock" data-deadline="${g.deadline}">${fmtTime(g.deadline-Date.now())}</div></div>`:""}
+      ${turn && turnUser?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • On the clock</div><div style="font-size:1.2rem;font-weight:800;">${turnUser.username}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:""}
       <div class="table-wrap"><table><thead><tr><th>#</th><th>Player</th><th>Pts</th><th>Drafted</th>${isAdmin?'<th>Remove</th>':''}</tr></thead><tbody>${validOrder.map((pid,i)=>{
         const u = getUser(pid), m = getMeta(pid), act = turn && turn.playerId === pid;
         return `<tr class="${act?'row-active':''}"><td><strong>${i+1}</strong></td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${pid}')">${u.username}</button> ${act?'<span class="badge b-amber"><span class="live-dot"></span> TURN</span>':''}</td><td class="mono">${m.pointsSpent}/100</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;">${m.roster.map(r=>`<span class="mon-pill" title="${r.name}">${isAdmin ? `${r.name} ` : spriteImg(r.name,"sprite-sm")}${r.points}p</span>`).join("")||'-'}</div></td>${isAdmin?`<td style="display:flex;gap:6px;"><button class="btn btn-sm" onclick="adminPingUser('${pid}')">Ping</button><button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${pid}')">Remove</button></td>`:''}</tr>`;
@@ -157,7 +158,7 @@ export function viewPlayerDraft(el, currentUser) {
       <div class="kpi"><div class="kpi-label">Drafted</div><div class="kpi-val">${m.roster.length} <span style="font-size:1rem;color:var(--text-dim);">/ 10</span></div><div class="kpi-bar"><span style="width:${m.roster.length*10}%;"></span></div></div>
       <div class="kpi"><div class="kpi-label">Budget Left</div><div class="kpi-val">${BUDGET-m.pointsSpent} <span style="font-size:1rem;color:var(--text-dim);">pts</span></div><div class="kpi-bar"><span style="width:${BUDGET-m.pointsSpent}%;"></span></div></div>
     </div>
-    ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • ${m.roster.length===0?'1st pick: 6 hrs':'Later picks: 2 hrs'}</div><div style="font-size:1.25rem;font-weight:800;">${isMine?'⚡ IT IS YOUR TURN TO DRAFT':getUser(turn.playerId).username+' is picking...'}</div></div><div class="timer-clock" data-deadline="${g.deadline}">${fmtTime(g.deadline-Date.now())}</div></div>`:`<div class="card"><div class="card-sub">${g.draftComplete?'Draft complete! Check your 12-slot roster.':'Waiting for Admin to start the draft.'}</div></div>`}
+    ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • ${m.roster.length===0?'1st pick: 6 hrs':'Later picks: 2 hrs'}</div><div style="font-size:1.25rem;font-weight:800;">${isMine?'⚡ IT IS YOUR TURN TO DRAFT':getUser(turn.playerId).username+' is picking...'}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:`<div class="card"><div class="card-sub">${g.draftComplete?'Draft complete! Check your 12-slot roster.':'Waiting for Admin to start the draft.'}</div></div>`}
     ${isMine?`<div class="card"><div class="card-header"><h2>Make Your Draft Pick</h2><span class="badge b-green"><span class="live-dot" style="background:#34d399;box-shadow:0 0 8px #34d399;"></span> YOUR TURN</span></div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="pickName" list="monList" placeholder="Type Pokémon name..." oninput="previewPick()" /><datalist id="monList">${(() => { const _taken = getDraftedInPool(g.id); return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p=>`<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join(""); })()}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="pickPass" type="password" placeholder="Enter your password" /></div></div><div id="pickPreview"></div><button class="btn btn-success" style="margin-top:14px;" onclick="submitPick()">Confirm Selection</button></div>`:""}
     <div class="card queue-card">
       <div class="card-header">

@@ -8,20 +8,20 @@ import {
   SESSION_KEY,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=16";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=16";
+} from "./config.js?v=17";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=17";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=16";
+} from "./state.js?v=17";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=16";
+} from "./ui.js?v=17";
 
 let currentUser = null;
 let currentTab = "";
@@ -515,7 +515,7 @@ Object.assign(window, {
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
   generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
-  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue
+  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue, togglePauseDraft
 });
 
 // Instant load from cached session (no login prompt on refresh)
@@ -1120,4 +1120,26 @@ function pickTopFromQueue() {
     previewPick();
     toast(`Loaded #1 priority (${topName}) — enter your password and click Confirm Selection!`);
   }
+}
+
+async function togglePauseDraft(gid) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const g = state.draftGroups.find(x => x.id === gid);
+  if (!g || !g.draftStarted || g.draftComplete) return;
+  if (g.draftPaused) {
+    const rem = typeof g.pausedRemainingMs === "number" && g.pausedRemainingMs > 0
+      ? g.pausedRemainingMs
+      : pickDurationMs(getSnakeTurn(g.draftOrder, g.pickIndex).playerId);
+    g.draftPaused = false;
+    g.deadline = Date.now() + rem;
+    g.pausedRemainingMs = null;
+    await saveState(toast);
+    toast(`${g.name} timer resumed!`);
+  } else {
+    g.draftPaused = true;
+    g.pausedRemainingMs = g.deadline ? Math.max(0, g.deadline - Date.now()) : 0;
+    await saveState(toast);
+    toast(`${g.name} timer stopped (paused at ${fmtTime(g.pausedRemainingMs)}).`);
+  }
+  renderTabs();
 }
