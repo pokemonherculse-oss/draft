@@ -8,20 +8,20 @@ import {
   SESSION_KEY,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=12";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=12";
+} from "./config.js?v=13";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=13";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=12";
+} from "./state.js?v=13";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
-  viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings
-} from "./ui.js?v=12";
+  viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
+} from "./ui.js?v=13";
 
 let currentUser = null;
 let currentTab = "";
@@ -192,6 +192,7 @@ function renderTabs() {
         { id: "admin", label: "Admin Console" },
         { id: "all_names", label: "Player Names" },
         { id: "draft_boards", label: "Draft Boards" },
+        { id: "players_picks", label: "Players Picks" },
         { id: "leaderboard", label: "Leaderboards & Groups" },
         { id: "weeks", label: "7-Week Schedule" },
         { id: "playoffs", label: "Playoffs" },
@@ -200,6 +201,7 @@ function renderTabs() {
     : [
         { id: "player_draft", label: "My Draft Pool" },
         { id: "my_roster", label: "My 12 Slots" },
+        { id: "players_picks", label: "Players Picks" },
         { id: "leaderboard", label: "Leaderboards & Groups" },
         { id: "my_matchup", label: "Matchups & Steal" },
         { id: "playoffs", label: "Playoffs" },
@@ -219,8 +221,9 @@ function renderTabs() {
   if (currentTab === "player_draft") return viewPlayerDraft(b, currentUser);
   if (currentTab === "my_roster") return viewPlayerRoster(b, currentUser);
   if (currentTab === "my_matchup") return viewPlayerMatchup(b, currentUser);
+  if (currentTab === "players_picks") return viewPlayersPicks(b);
   if (currentTab === "pool") return viewPool(b);
-  if (currentTab === "discord_pings") return viewDiscordPings(b, currentUser);
+  if (currentTab === "discord_pings") return viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch(b, currentUser);
 }
 
 function switchTab(id) {
@@ -511,7 +514,7 @@ Object.assign(window, {
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
   generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
-  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal
+  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch
 });
 
 // Instant load from cached session (no login prompt on refresh)

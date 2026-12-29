@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=12";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=12";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard } from "./state.js?v=12";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=13";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=13";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard } from "./state.js?v=13";
 
 export function viewAdmin(el) {
   const ps = getPlayers(), full = ps.length === MAX_PLAYERS;
@@ -240,4 +240,116 @@ function renderDiscordProfileCard(currentUser) {
 
 export function viewDiscordPings(el, currentUser) {
   el.innerHTML = renderDiscordProfileCard(currentUser);
+}
+
+let _picksPoolFilter = "all";
+let _picksSearchQuery = "";
+
+export function setPlayersPicksFilter(pool) {
+  _picksPoolFilter = pool;
+  renderPlayersPicksCards();
+}
+
+export function onPlayersPicksSearch(val) {
+  _picksSearchQuery = (val || "").trim().toLowerCase();
+  renderPlayersPicksCards();
+}
+
+export function viewPlayersPicks(el) {
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Players Picks (All 32 Rosters)</h2>
+          <div class="card-sub">Scroll horizontally to compare every player's Pokémon. Search by player name or filter by Pool A / Pool B.</div>
+        </div>
+        <div class="badge b-blue" id="picksCountBadge">0 players</div>
+      </div>
+      <div class="picks-toolbar">
+        <input type="text" id="picksSearchInput" placeholder="Search player name..." value="${_picksSearchQuery.replace(/"/g, '&quot;')}" oninput="onPlayersPicksSearch(this.value)" />
+        <div class="picks-filter-group">
+          <button class="btn btn-sm ${_picksPoolFilter === 'all' ? '' : 'btn-secondary'}" data-pool-btn="all" onclick="setPlayersPicksFilter('all')">All (32)</button>
+          <button class="btn btn-sm ${_picksPoolFilter === '1' ? '' : 'btn-secondary'}" data-pool-btn="1" onclick="setPlayersPicksFilter('1')">Pool A</button>
+          <button class="btn btn-sm ${_picksPoolFilter === '2' ? '' : 'btn-secondary'}" data-pool-btn="2" onclick="setPlayersPicksFilter('2')">Pool B</button>
+        </div>
+      </div>
+      <div class="picks-hscroll" id="picksHorizontalBoard"></div>
+    </div>
+  `;
+  renderPlayersPicksCards();
+}
+
+export function renderPlayersPicksCards() {
+  const board = document.getElementById("picksHorizontalBoard");
+  if (!board) return;
+
+  // Update active button state
+  document.querySelectorAll("[data-pool-btn]").forEach(btn => {
+    const isAct = btn.getAttribute("data-pool-btn") === _picksPoolFilter;
+    btn.classList.toggle("btn-secondary", !isAct);
+  });
+
+  const players = getPlayers().slice();
+  // Sort by pool (1, 2, null) then draft orderNo, then username
+  players.sort((a, b) => {
+    const ma = getMeta(a.id);
+    const mb = getMeta(b.id);
+    const pa = ma.draftGroupId || 99;
+    const pb = mb.draftGroupId || 99;
+    if (pa !== pb) return pa - pb;
+    const oa = ma.orderNo || 999;
+    const ob = mb.orderNo || 999;
+    if (oa !== ob) return oa - ob;
+    return (a.username || "").localeCompare(b.username || "");
+  });
+
+  const filtered = players.filter(p => {
+    const m = getMeta(p.id);
+    if (_picksPoolFilter !== "all" && String(m.draftGroupId || "") !== _picksPoolFilter) {
+      return false;
+    }
+    if (_picksSearchQuery && !(p.username || "").toLowerCase().includes(_picksSearchQuery)) {
+      return false;
+    }
+    return true;
+  });
+
+  const badge = document.getElementById("picksCountBadge");
+  if (badge) badge.textContent = `${filtered.length} player${filtered.length === 1 ? "" : "s"}`;
+
+  if (filtered.length === 0) {
+    board.innerHTML = `<div style="padding:20px;color:var(--text-dim,#94a3b8);">No players match your search / pool filter.</div>`;
+    return;
+  }
+
+  board.innerHTML = filtered.map(p => {
+    const m = getMeta(p.id);
+    const poolLabel = m.draftGroupId === 1 ? "Pool A" : (m.draftGroupId === 2 ? "Pool B" : "Unassigned");
+    const poolClass = m.draftGroupId === 1 ? "b-blue" : (m.draftGroupId === 2 ? "b-amber" : "b-gray");
+    const roster = Array.isArray(m.roster) ? m.roster : [];
+    const monRows = roster.length > 0
+      ? roster.map(r => `
+          <div class="picks-mon-row" title="${r.name}">
+            ${spriteImg(r.name, "sprite-sm")}
+            <span class="mon-name">${r.name}</span>
+            <span class="mon-pts mono">${r.points}p</span>
+          </div>
+        `).join("")
+      : `<div style="padding:12px 6px;font-size:0.82rem;color:var(--text-dim,#94a3b8);text-align:center;">No picks yet</div>`;
+    return `
+      <div class="picks-col">
+        <div class="picks-col-head">
+          <span class="picks-col-name" title="${p.username}">${m.orderNo ? `#${m.orderNo} ` : ""}${p.username}</span>
+          <span class="badge ${poolClass}">${poolLabel}</span>
+        </div>
+        <div class="picks-col-meta mono">
+          <span>${roster.length}/12 mons</span>
+          <span>${m.pointsSpent || 0}/100 pts</span>
+        </div>
+        <div class="picks-mon-list">
+          ${monRows}
+        </div>
+      </div>
+    `;
+  }).join("");
 }
