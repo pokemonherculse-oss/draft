@@ -1038,6 +1038,14 @@ async function adminRestoreAll32() {
 
 const MAX_QUEUE_SLOTS = 15;
 
+function getEffectiveQueue(uid, poolId) {
+  const m = getMeta(uid);
+  const taken = getDraftedInPool(poolId);
+  const cleaned = Array.isArray(m.queue) ? m.queue.filter(n => !taken.has(n.toLowerCase())) : [];
+  m.queue = cleaned;
+  return cleaned;
+}
+
 function pruneTakenFromPoolQueues(poolId, monNameLower) {
   const g = state.draftGroups.find(x => x.id === poolId);
   if (!g) return;
@@ -1049,7 +1057,7 @@ function pruneTakenFromPoolQueues(poolId, monNameLower) {
   });
 }
 
-function addToQueue() {
+async function addToQueue() {
   if (!currentUser || currentUser.role === "admin") return;
   const input = document.getElementById("queueInput");
   if (!input) return;
@@ -1060,44 +1068,42 @@ function addToQueue() {
   const g = state.draftGroups.find(x => x.id === m.draftGroupId);
   if (!g) return toast("Wait until assigned to a draft pool.");
   if (getDraftedInPool(g.id).has(mon.name.toLowerCase())) return toast(`${mon.name} is already drafted in your pool.`);
-  if (!Array.isArray(m.queue)) m.queue = [];
-  // Prune any already-taken entries first
-  const taken = getDraftedInPool(g.id);
-  m.queue = m.queue.filter(n => !taken.has(n.toLowerCase()));
-  if (m.queue.some(n => n.toLowerCase() === mon.name.toLowerCase())) return toast(`${mon.name} is already in your queue.`);
-  if (m.queue.length >= MAX_QUEUE_SLOTS) return toast(`Queue is full (max ${MAX_QUEUE_SLOTS} slots).`);
-  m.queue.push(mon.name);
+  const q = getEffectiveQueue(currentUser.id, g.id);
+  if (q.some(n => n.toLowerCase() === mon.name.toLowerCase())) return toast(`${mon.name} is already in your queue.`);
+  if (q.length >= MAX_QUEUE_SLOTS) return toast(`Queue is full (max ${MAX_QUEUE_SLOTS} slots).`);
+  q.push(mon.name);
+  m.queue = q;
   input.value = "";
-  saveState(toast);
-  toast(`Added ${mon.name} to queue (#${m.queue.length}).`);
+  await saveState(toast);
+  toast(`Added ${mon.name} to queue (#${q.length}).`);
   renderTabs();
 }
 
-function moveQueueItem(index, delta) {
+async function moveQueueItem(index, delta) {
   if (!currentUser || currentUser.role === "admin") return;
   const m = getMeta(currentUser.id);
   const g = state.draftGroups.find(x => x.id === m.draftGroupId);
-  if (!g || !Array.isArray(m.queue)) return;
-  const taken = getDraftedInPool(g.id);
-  m.queue = m.queue.filter(n => !taken.has(n.toLowerCase()));
+  if (!g) return;
+  const q = getEffectiveQueue(currentUser.id, g.id);
   const newIdx = index + delta;
-  if (newIdx < 0 || newIdx >= m.queue.length) return;
-  const tmp = m.queue[index];
-  m.queue[index] = m.queue[newIdx];
-  m.queue[newIdx] = tmp;
-  saveState(toast);
+  if (newIdx < 0 || newIdx >= q.length) return;
+  const tmp = q[index];
+  q[index] = q[newIdx];
+  q[newIdx] = tmp;
+  m.queue = q;
+  await saveState(toast);
   renderTabs();
 }
 
-function removeFromQueue(index) {
+async function removeFromQueue(index) {
   if (!currentUser || currentUser.role === "admin") return;
   const m = getMeta(currentUser.id);
   const g = state.draftGroups.find(x => x.id === m.draftGroupId);
-  if (!g || !Array.isArray(m.queue)) return;
-  const taken = getDraftedInPool(g.id);
-  m.queue = m.queue.filter(n => !taken.has(n.toLowerCase()));
-  const removed = m.queue.splice(index, 1)[0];
-  saveState(toast);
+  if (!g) return;
+  const q = getEffectiveQueue(currentUser.id, g.id);
+  const removed = q.splice(index, 1)[0];
+  m.queue = q;
+  await saveState(toast);
   if (removed) toast(`Removed ${removed} from queue.`);
   renderTabs();
 }
@@ -1109,11 +1115,9 @@ function pickTopFromQueue() {
   if (!g) return;
   const turn = g.draftStarted && !g.draftComplete ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
   if (!turn || turn.playerId !== currentUser.id) return toast("Not your turn right now.");
-  if (!Array.isArray(m.queue)) m.queue = [];
-  const taken = getDraftedInPool(g.id);
-  m.queue = m.queue.filter(n => !taken.has(n.toLowerCase()));
-  if (!m.queue.length) return toast("Your queue has no available Pokémon.");
-  const topName = m.queue[0];
+  const q = getEffectiveQueue(currentUser.id, g.id);
+  if (!q.length) return toast("Your queue has no available Pokémon.");
+  const topName = q[0];
   const pickInput = document.getElementById("pickName");
   if (pickInput) {
     pickInput.value = topName;
