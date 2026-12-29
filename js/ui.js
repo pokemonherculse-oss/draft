@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=10";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=10";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard } from "./state.js?v=10";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=12";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=12";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard } from "./state.js?v=12";
 
 export function viewAdmin(el) {
   const ps = getPlayers(), full = ps.length === MAX_PLAYERS;
@@ -52,7 +52,7 @@ export function viewAdmin(el) {
     <div class="card">
       <div class="card-header">
         <h2>Registered Roster Overview</h2>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-warning btn-sm" onclick="adminRestoreAll32()">Restore 32 Players</button><button class="btn btn-success btn-sm" onclick="adminAddPlayer()">+ Add Player</button></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-warning btn-sm" onclick="adminRestoreAll32()">Restore 32 + Lock Pool A & B Order</button><button class="btn btn-success btn-sm" onclick="adminAddPlayer()">+ Add Player</button></div>
       </div>
       <div class="table-wrap"><table>
         <thead><tr><th>#</th><th>Player</th><th>Draft Pool</th><th>Order</th><th>Battle Group</th><th>Mons</th><th>Budget</th><th>Record</th><th>Action</th></tr></thead>
