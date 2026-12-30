@@ -829,8 +829,12 @@ async function adminRemoveFromPlayoff(stage, mid, pid) {
 }
 
 function getPoolWebhookUrl(groupId) {
-  if (groupId === 1) return (state.webhookPoolA || state.poolAWebhook || DISCORD_WEBHOOK_POOL_1 || "").trim();
-  return (state.webhookPoolB || state.poolBWebhook || DISCORD_WEBHOOK_POOL_2 || "").trim();
+  let cached = {};
+  try { cached = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); } catch {}
+  if (groupId === 1) {
+    return (state.webhookPoolA || state.poolAWebhook || cached.webhookPoolA || cached.poolAWebhook || DISCORD_WEBHOOK_POOL_1 || "").trim();
+  }
+  return (state.webhookPoolB || state.poolBWebhook || cached.webhookPoolB || cached.poolBWebhook || DISCORD_WEBHOOK_POOL_2 || "").trim();
 }
 
 function sendDiscordTurnPing(group) {
@@ -1268,3 +1272,6 @@ async function togglePauseDraft(gid) {
   }
   renderTabs();
 }
+
+window.getPoolWebhookUrl = getPoolWebhookUrl;
+window.sendCustomDiscordPing = sendCustomDiscordPing;
