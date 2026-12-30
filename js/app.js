@@ -10,20 +10,20 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=32";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=32";
+} from "./config.js?v=34";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=34";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=32";
+} from "./state.js?v=34";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=32";
+} from "./ui.js?v=34";
 
 let currentUser = null;
 let currentTab = "";
@@ -965,6 +965,16 @@ function formatDiscordMention(u) {
 
 const _sentWebhookKeys = new Set();
 const _webhookQueues = {};
+let _pendingWebhookCount = 0;
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", (e) => {
+    if (_pendingWebhookCount > 0) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+}
 
 function _hasSentWebhookKey(group, key) {
   if (!key) return false;
@@ -998,6 +1008,23 @@ function _markSentWebhookKey(group, key) {
   } catch {}
 }
 
+function _unmarkSentWebhookKey(group, key) {
+  if (!key) return;
+  _sentWebhookKeys.delete(key);
+  _sentPingKeys.delete(key);
+  if (group) {
+    if (group.lastPingKey === key) group.lastPingKey = null;
+    if (Array.isArray(group.sentWebhookKeys)) {
+      group.sentWebhookKeys = group.sentWebhookKeys.filter(k => k !== key);
+    }
+  }
+  try {
+    const lsName = `sent_wh_keys_${group ? group.id : "global"}`;
+    const arr = JSON.parse(localStorage.getItem(lsName) || "[]").filter(k => k !== key);
+    localStorage.setItem(lsName, JSON.stringify(arr));
+  } catch {}
+}
+
 function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null) {
   const webhookUrl = getPoolWebhookUrl(groupId);
   if (!webhookUrl || !payloadOrContent) return Promise.resolve(false);
@@ -1011,21 +1038,59 @@ function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null) {
 
   const qKey = String(groupId || "global");
   const prev = _webhookQueues[qKey] || Promise.resolve();
-  const next = prev.then(() =>
-    fetch(webhookUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    })
-      .then(res => {
-        if (!res.ok) console.warn("Discord webhook returned status:", res.status);
-        return new Promise(r => setTimeout(() => r(res.ok), 400));
-      })
-      .catch(err => {
+  _pendingWebhookCount++;
+
+  const sendWithRetry = async () => {
+    const maxAttempts = 4;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const res = await fetch(webhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          keepalive: true
+        });
+        if (res.ok) return true;
+        if (res.status === 429) {
+          let retryMs = 2500;
+          try {
+            const data = await res.json();
+            if (data && data.retry_after) retryMs = Math.ceil(Number(data.retry_after) * 1000) + 400;
+          } catch {}
+          await new Promise(r => setTimeout(r, retryMs));
+          continue;
+        }
+        if (res.status >= 500 && attempt < maxAttempts) {
+          await new Promise(r => setTimeout(r, 1500 * attempt));
+          continue;
+        }
+        console.warn("Discord webhook returned status:", res.status);
+        return false;
+      } catch (err) {
+        if (attempt < maxAttempts) {
+          await new Promise(r => setTimeout(r, 1500 * attempt));
+          continue;
+        }
         console.warn("Discord webhook ping failed:", err);
         return false;
-      })
-  );
+      }
+    }
+    return false;
+  };
+
+  const next = prev.then(async () => {
+    try {
+      const ok = await sendWithRetry();
+      if (!ok) {
+        _unmarkSentWebhookKey(group, effectiveKey);
+      }
+      await new Promise(r => setTimeout(r, 2000));
+      return ok;
+    } finally {
+      _pendingWebhookCount = Math.max(0, _pendingWebhookCount - 1);
+    }
+  });
+
   _webhookQueues[qKey] = next.catch(() => {});
   return next;
 }
@@ -1180,7 +1245,9 @@ function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
     return `\`#${String(pos).padStart(2, "0")}\` ${formatDiscordMention(u)} — ${monText}`;
   });
   const dirLabel = isForward ? `1 → ${n}` : `${n} → 1`;
+  const allMentions = orderedIndices.map(idx => formatDiscordMention(getUser(order[idx]))).join(" ");
   postDiscordWebhook(group.id, {
+    content: `🏆 **Round ${prevRound} Complete! (${dirLabel})**\n${allMentions}`,
     embeds: [{
       title: `🏆 Round ${prevRound} Complete! (${dirLabel})`,
       description: lines.join("\n"),
@@ -1213,7 +1280,8 @@ function sendDiscordTurnPing(group) {
   _sentPingKeys.add(pingKey);
   group.lastPingKey = pingKey;
   const mention = formatDiscordMention(u);
-  const mins = Math.max(1, Math.round((group.deadline - Date.now()) / 60000));
+  const remMs = (group.deadline && Number.isFinite(group.deadline)) ? Math.max(60000, group.deadline - Date.now()) : LATER_PICK_MS;
+  const mins = Math.max(1, Math.round(remMs / 60000));
   const hrsText = mins >= 60 ? `${(mins / 60).toFixed(1).replace(/\.0$/, "")} hr(s)` : `${mins} min`;
   postDiscordWebhook(group.id, {
     content: `⏰ ${mention} — **Your Turn to Pick!**`,
@@ -1678,7 +1746,8 @@ async function togglePauseDraft(gid) {
     g.draftPaused = false;
     g.deadline = Date.now() + freshMs;
     g.pausedRemainingMs = null;
-    if (processAutoDraftQueue(g) && !g.draftComplete) sendDiscordTurnPing(g);
+    processAutoDraftQueue(g);
+    if (!g.draftComplete) sendDiscordTurnPing(g);
     await saveState(toast);
     toast(`${g.name} timer restarted! (${fmtTime(freshMs)} for current turn in snake order)`);
   } else {
