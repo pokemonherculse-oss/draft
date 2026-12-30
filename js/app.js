@@ -8,20 +8,20 @@ import {
   SESSION_KEY,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=21";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=21";
+} from "./config.js?v=23";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=23";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=21";
+} from "./state.js?v=23";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=21";
+} from "./ui.js?v=23";
 
 let currentUser = null;
 let currentTab = "";
@@ -561,6 +561,7 @@ initFirebase(
         if (g.draftStarted && !g.draftComplete && !g.draftPaused) {
           if (processAutoDraftQueue(g)) {
             anyAutoDrafted = true;
+            // Deduplicated inside sendDiscordTurnPing via lastPingKey
             if (!g.draftComplete) sendDiscordTurnPing(g);
           }
         }
@@ -849,12 +850,31 @@ function getPoolWebhookUrl(groupId) {
   return (state.webhookPoolB || state.poolBWebhook || cached.webhookPoolB || cached.poolBWebhook || DISCORD_WEBHOOK_POOL_2 || "").trim();
 }
 
+const _sentPingKeys = new Set();
 function sendDiscordTurnPing(group) {
-  if (!group || !group.draftStarted || group.draftComplete) return;
+  if (!group || !group.draftStarted || group.draftComplete || group.draftPaused) return;
   const webhookUrl = getPoolWebhookUrl(group.id);
   if (!webhookUrl) return;
   const turn = getSnakeTurn(group.draftOrder, group.pickIndex);
   if (!turn) return;
+  const pingKey = `${group.id}_${group.pickIndex}_${turn.playerId}`;
+  if (group.lastPingKey === pingKey || _sentPingKeys.has(pingKey)) return;
+  try {
+    const lsKey = `last_ping_pool_${group.id}`;
+    if (localStorage.getItem(lsKey) === pingKey) return;
+    localStorage.setItem(lsKey, pingKey);
+  } catch {}
+  _sentPingKeys.add(pingKey);
+  group.lastPingKey = pingKey;
+  const m = getMeta(turn.playerId);
+  if (m && Array.isArray(m.queue) && m.queue.length > 0) {
+    const taken = getDraftedInPool(group.id);
+    const hasValidQueued = m.queue.some(n => {
+      const c = POKEMON_MAP[String(n || "").toLowerCase()];
+      return c && !taken.has(c.name.toLowerCase()) && m.pointsSpent + c.points <= BUDGET;
+    });
+    if (hasValidQueued) return;
+  }
   const u = getUser(turn.playerId);
   if (!u) return;
   const mention = u.discordUid
