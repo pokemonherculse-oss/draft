@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=19";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=19";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=19";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=20";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=20";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=20";
 
 export function viewAdmin(el) {
   const ps = getPlayers(), full = ps.length === MAX_PLAYERS;
@@ -51,6 +51,17 @@ export function viewAdmin(el) {
       </div>
       <div class="form-group" style="margin-bottom:12px;">
         <textarea id="adminCustomPingMsg" rows="3" placeholder="Type your custom Discord message here (supports @everyone, <@userId>, etc.)..." style="width:100%;padding:10px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;resize:vertical;"></textarea>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+        <select id="adminCustomPingUser" style="min-width:200px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;">
+          <option value="">— Select Player to Ping —</option>
+          ${state.users.filter(u=>u.role!=="admin").map(u => {
+            const m = getMeta(u.id);
+            const pLabel = m.draftGroupId ? (m.draftGroupId === 1 ? "Pool_A" : "Pool_B") : "Unassigned";
+            return `<option value="${u.id}">${u.username} (${pLabel})</option>`;
+          }).join("")}
+        </select>
+        <button class="btn btn-warning btn-sm" onclick="sendCustomUserPing()">Send to Selected Player</button>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
         <button class="btn btn-primary btn-sm" onclick="sendCustomDiscordPing(1)">Send to Pool_A</button>

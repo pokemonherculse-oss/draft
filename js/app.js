@@ -8,20 +8,20 @@ import {
   SESSION_KEY,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=19";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=19";
+} from "./config.js?v=20";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=20";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=19";
+} from "./state.js?v=20";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=19";
+} from "./ui.js?v=20";
 
 let currentUser = null;
 let currentTab = "";
@@ -898,6 +898,46 @@ function sendCustomDiscordPing(targetPool) {
   }
 }
 
+
+async function sendCustomUserPing() {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const sel = document.getElementById("adminCustomPingUser");
+  const pid = sel ? sel.value : "";
+  if (!pid) return toast("Select a player first.");
+  const msgEl = document.getElementById("adminCustomPingMsg");
+  const msg = (msgEl?.value || "").trim();
+  if (!msg) return toast("Type a message to send first.");
+  const u = getUser(pid);
+  if (!u) return toast("Player not found.");
+  const m = getMeta(pid);
+  const poolId = m.draftGroupId || 1;
+  const poolName = poolId === 1 ? "Pool_A" : "Pool_B";
+  const webhookUrl = getPoolWebhookUrl(poolId);
+  if (!webhookUrl) return toast(`Missing Firestore webhook URL for ${poolName}.`);
+  const mention = u.discordUid
+    ? `<@${u.discordUid.replace(/[^0-9]/g, "")}>`
+    : (u.discordUsername ? `@${u.discordUsername}` : `@${u.username}`);
+  try {
+    const res = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: `${mention} ${msg}`,
+        allowed_mentions: { parse: ["users", "roles", "everyone"] }
+      })
+    });
+    if (res.ok) {
+      if (msgEl) msgEl.value = "";
+      toast(`Sent custom ping to "${u.username}" in ${poolName}!`);
+    } else {
+      toast(`Discord ping failed (${res.status}).`);
+    }
+  } catch (err) {
+    console.warn("Custom user ping failed:", err);
+    toast("Discord ping failed.");
+  }
+}
+
 function saveMyDiscordProfile() {
   if (!currentUser || currentUser.role === "admin") return;
   const du = (document.getElementById("profDiscordUser")?.value || "").trim();
@@ -920,8 +960,8 @@ async function adminPingUser(pid) {
   if (!u) return toast("Player not found.");
   const m = getMeta(pid);
   const poolId = m.draftGroupId || 1;
-  const webhookUrl = poolId === 1 ? DISCORD_WEBHOOK_POOL_1 : DISCORD_WEBHOOK_POOL_2;
-  if (!webhookUrl) return toast("Discord webhook URL not set.");
+  const webhookUrl = getPoolWebhookUrl(poolId);
+  if (!webhookUrl) return toast(`Missing Firestore webhook URL for ${poolId === 1 ? "Pool_A (webhookPoolA)" : "Pool_B (webhookPoolB)"}.`);
   const poolName = poolId === 1 ? "Pool_A" : "Pool_B";
   const mention = u.discordUid
     ? `<@${u.discordUid.replace(/[^0-9]/g, "")}>`
@@ -1275,3 +1315,5 @@ async function togglePauseDraft(gid) {
 
 window.getPoolWebhookUrl = getPoolWebhookUrl;
 window.sendCustomDiscordPing = sendCustomDiscordPing;
+
+window.sendCustomUserPing = sendCustomUserPing;

@@ -18,7 +18,7 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=19";
+} from "./config.js?v=20";
 
 export function defaultState() {
   return {
