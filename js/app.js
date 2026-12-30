@@ -8,20 +8,20 @@ import {
   SESSION_KEY,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=28";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=28";
+} from "./config.js?v=29";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=29";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=28";
+} from "./state.js?v=29";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=28";
+} from "./ui.js?v=29";
 
 let currentUser = null;
 let currentTab = "";
@@ -288,9 +288,7 @@ async function skipTurn(gid) {
   const curTurn = getSnakeTurn(g.draftOrder, g.pickIndex);
   if (curTurn && curTurn.playerId) {
     const cm = getMeta(curTurn.playerId);
-    if (!cm.tookCurrentTurnPick) {
-      cm.missedPicks = (cm.missedPicks || 0) + 1;
-    }
+    cm.missedPicks = (cm.missedPicks || 0) + 1;
     cm.tookCurrentTurnPick = false;
     cm.skipCount = (cm.skipCount || 0) + 1;
     const cu = getUser(curTurn.playerId);
@@ -499,38 +497,26 @@ function submitPick() {
   const curTurn = getSnakeTurn(g.draftOrder, g.pickIndex);
   const prevRound = curTurn ? curTurn.round : null;
   const prevPickIndex = g.pickIndex;
-  const isSkippedMakeUp = !!m.tookCurrentTurnPick && (m.missedPicks || 0) > 0;
   const activeUser = getUser(currentUser.id) || currentUser;
   m.roster.push({ ...mon });
   m.pointsSpent += mon.points;
+  m.tookCurrentTurnPick = false;
   pruneTakenFromPoolQueues(g.id, mon.name.toLowerCase());
-  recordRoundPick(g, prevRound, activeUser.id, mon.name, isSkippedMakeUp);
-  sendManualPickDiscordPing(g, activeUser, mon.name, prevRound, prevPickIndex, isSkippedMakeUp);
-  const canStillPick = m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET;
-  if (!isSkippedMakeUp && (m.missedPicks || 0) > 0 && canStillPick) {
-    m.tookCurrentTurnPick = true;
-    toast(`Picked ${mon.name}! (${m.missedPicks} skipped pick(s) remaining on your turn)`);
-  } else if (isSkippedMakeUp && (m.missedPicks || 0) > 1 && canStillPick) {
-    m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
-    toast(`Picked ${mon.name}! (${m.missedPicks} skipped pick(s) remaining on your turn)`);
+  recordRoundPick(g, prevRound, activeUser.id, mon.name, false);
+  sendManualPickDiscordPing(g, activeUser, mon.name, prevRound, prevPickIndex, false);
+  const nxt = findNextEligible(g, g.pickIndex + 1);
+  if (nxt === -1) {
+    g.draftComplete = true;
+    g.deadline = null;
+    g.pickIndex = -1;
+    announceRoundSummaryIfDone(g, prevRound, null, true);
   } else {
-    if (isSkippedMakeUp) m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
-    if (!canStillPick) m.missedPicks = 0;
-    m.tookCurrentTurnPick = false;
-    const nxt = findNextEligible(g, g.pickIndex + 1);
-    if (nxt === -1) {
-      g.draftComplete = true;
-      g.deadline = null;
-      g.pickIndex = -1;
-      announceRoundSummaryIfDone(g, prevRound, null, true);
-    } else {
-      const nextTurn = getSnakeTurn(g.draftOrder, nxt);
-      announceRoundSummaryIfDone(g, prevRound, nextTurn ? nextTurn.round : null, false);
-      g.pickIndex = nxt;
-      g.deadline = Date.now() + pickDurationMs(nextTurn.playerId);
-      processAutoDraftQueue(g);
-      if (!g.draftComplete) sendDiscordTurnPing(g);
-    }
+    const nextTurn = getSnakeTurn(g.draftOrder, nxt);
+    announceRoundSummaryIfDone(g, prevRound, nextTurn ? nextTurn.round : null, false);
+    g.pickIndex = nxt;
+    g.deadline = Date.now() + pickDurationMs(nextTurn.playerId);
+    processAutoDraftQueue(g);
+    if (!g.draftComplete) sendDiscordTurnPing(g);
   }
   saveState(toast);
   toast(`Drafted ${mon.name} (${mon.points} pts)!`);
@@ -538,6 +524,100 @@ function submitPick() {
   } finally {
     _submittingPick = false;
   }
+}
+
+
+function previewMissedPick() {
+  const inp = document.getElementById("missedPickName");
+  const box = document.getElementById("missedPickPreview");
+  if (!inp || !box) return;
+  const mon = POKEMON_MAP[inp.value.trim().toLowerCase()];
+  if (!mon) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.35);font-size:0.86rem;"><strong>${mon.name}</strong> • ${mon.points} pts • ${mon.types}</div>`;
+}
+
+let _submittingMissedPick = false;
+function submitMissedPick() {
+  if (_submittingMissedPick) return;
+  _submittingMissedPick = true;
+  try {
+    if (!currentUser || currentUser.role === "admin") return;
+    const m = getMeta(currentUser.id);
+    if ((m.missedPicks || 0) <= 0) return toast("You have no missed turns to claim.");
+    const g = state.draftGroups.find(x => x.id === m.draftGroupId);
+    if (!g || !g.draftStarted) return toast("Draft has not started yet.");
+    if (g.draftPaused) return toast("Draft timer is stopped. Picking is disabled.");
+    const name = (document.getElementById("missedPickName")?.value || "").trim();
+    const pass = document.getElementById("missedPickPass")?.value || "";
+    if (currentUser.password && pass !== currentUser.password) return toast("Incorrect password.");
+    const mon = POKEMON_MAP[name.toLowerCase()];
+    if (!mon) return toast("Pokémon not found.");
+    if (m.roster.length >= MAX_PICK_MONS) return toast("Max 10 drafted Pokémon reached.");
+    if (m.pointsSpent + mon.points > BUDGET) return toast("Not enough budget left.");
+    if (getDraftedInPool(g.id).has(mon.name.toLowerCase())) return toast(`${mon.name} already drafted.`);
+
+    const curTurn = g.pickIndex >= 0 ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
+    const curRound = curTurn ? curTurn.round : Math.max(1, m.roster.length + 1);
+    const activeUser = getUser(currentUser.id) || currentUser;
+
+    m.roster.push({ ...mon });
+    m.pointsSpent += mon.points;
+    m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
+    pruneTakenFromPoolQueues(g.id, mon.name.toLowerCase());
+    recordRoundPick(g, curRound, activeUser.id, mon.name, true);
+    sendManualPickDiscordPing(g, activeUser, mon.name, curRound, `missed_${Date.now()}`, true);
+
+    saveState(toast);
+    toast(`Claimed ${mon.name} (${mon.points} pts) for your missed turn! (${m.missedPicks} missed pick(s) left)`);
+    renderTabs();
+  } finally {
+    _submittingMissedPick = false;
+  }
+}
+
+async function adminAddManualPokemon() {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const uid = document.getElementById("adminManualPickUser")?.value;
+  const rawName = (document.getElementById("adminManualPickMon")?.value || "").trim();
+  const decMissed = !!document.getElementById("adminManualPickDecrementMissed")?.checked;
+  if (!uid) return toast("Please select a player.");
+  const mon = POKEMON_MAP[rawName.toLowerCase()];
+  if (!mon) return toast("Pokémon not found.");
+  const u = getUser(uid);
+  if (!u) return toast("Player not found.");
+  const m = getMeta(uid);
+  const g = state.draftGroups.find(x => x.id === m.draftGroupId);
+  if (!g) return toast(`${u.username} is not assigned to a draft pool.`);
+  if (m.roster.length >= MAX_PICK_MONS) return toast(`${u.username} already has ${MAX_PICK_MONS} Pokémon.`);
+  if (m.pointsSpent + mon.points > BUDGET) return toast(`${u.username} does not have enough budget (${BUDGET - m.pointsSpent} pts left).`);
+  if (getDraftedInPool(g.id).has(mon.name.toLowerCase())) return toast(`${mon.name} is already drafted in ${g.name}.`);
+
+  const usedMissed = decMissed && (m.missedPicks || 0) > 0;
+  m.roster.push({ ...mon });
+  m.pointsSpent += mon.points;
+  if (usedMissed) m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
+  pruneTakenFromPoolQueues(g.id, mon.name.toLowerCase());
+
+  const curTurn = g.pickIndex >= 0 ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
+  const curRound = curTurn ? curTurn.round : Math.max(1, m.roster.length);
+  recordRoundPick(g, curRound, u.id, mon.name, usedMissed);
+
+  const mention = formatDiscordMention(u);
+  const key = `admin_manual_${g.id}_${u.id}_${mon.name.toLowerCase()}_${Date.now()}`;
+  postDiscordWebhook(g.id, {
+    embeds: [{
+      title: usedMissed ? "🔄 Skipped Turn Make-Up Pick (Admin)" : "🛠️ Admin Manual Pick",
+      description: usedMissed
+        ? `${mention} was assigned **${mon.name}** (${mon.points} pts) for his skipped turn`
+        : `${mention} was manually assigned **${mon.name}** (${mon.points} pts)`,
+      color: usedMissed ? 0x8B5CF6 : 0x3B82F6,
+      footer: { text: `${g.name} • Round ${curRound}` }
+    }]
+  }, key);
+
+  await saveState(toast);
+  toast(`Added ${mon.name} (${mon.points} pts) to ${u.username}!`);
+  renderTabs();
 }
 
 function doSteal(mid, oppId) {
@@ -1497,39 +1577,28 @@ function processAutoDraftQueue(g) {
     }
     if (!chosenMon) break;
     // Draft the chosen mon and remove only that mon from the pool's queues (remaining stay!)
-    const isSkippedMakeUp = !!m.tookCurrentTurnPick && (m.missedPicks || 0) > 0;
     m.roster.push({ ...chosenMon });
     m.pointsSpent += chosenMon.points;
+    m.tookCurrentTurnPick = false;
     m.queue.splice(chosenIdx, 1);
     pruneTakenFromPoolQueues(g.id, chosenMon.name.toLowerCase());
     draftedAny = true;
     const u = getUser(pid);
-    recordRoundPick(g, turn.round, pid, chosenMon.name, isSkippedMakeUp);
-    sendQueuePickDiscordPing(g, u, chosenMon.name, turn.round, g.pickIndex, isSkippedMakeUp);
+    recordRoundPick(g, turn.round, pid, chosenMon.name, false);
+    sendQueuePickDiscordPing(g, u, chosenMon.name, turn.round, g.pickIndex, false);
     toast(`Auto-drafted ${chosenMon.name} (${chosenMon.points} pts) for ${u ? u.username : "Player"} from queue!`);
-    // If player owes missed make-up picks, stay on their turn
-    const canStillPick = m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET;
-    if (!isSkippedMakeUp && (m.missedPicks || 0) > 0 && canStillPick) {
-      m.tookCurrentTurnPick = true;
-    } else if (isSkippedMakeUp && (m.missedPicks || 0) > 1 && canStillPick) {
-      m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
+    const nxt = findNextEligible(g, g.pickIndex + 1);
+    if (nxt === -1) {
+      g.draftComplete = true;
+      g.deadline = null;
+      g.pickIndex = -1;
+      announceRoundSummaryIfDone(g, turn.round, null, true);
+      break;
     } else {
-      if (isSkippedMakeUp) m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
-      if (!canStillPick) m.missedPicks = 0;
-      m.tookCurrentTurnPick = false;
-      const nxt = findNextEligible(g, g.pickIndex + 1);
-      if (nxt === -1) {
-        g.draftComplete = true;
-        g.deadline = null;
-        g.pickIndex = -1;
-        announceRoundSummaryIfDone(g, turn.round, null, true);
-        break;
-      } else {
-        const nextTurn = getSnakeTurn(g.draftOrder, nxt);
-        announceRoundSummaryIfDone(g, turn.round, nextTurn ? nextTurn.round : null, false);
-        g.pickIndex = nxt;
-        g.deadline = Date.now() + pickDurationMs(nextTurn.playerId);
-      }
+      const nextTurn = getSnakeTurn(g.draftOrder, nxt);
+      announceRoundSummaryIfDone(g, turn.round, nextTurn ? nextTurn.round : null, false);
+      g.pickIndex = nxt;
+      g.deadline = Date.now() + pickDurationMs(nextTurn.playerId);
     }
   }
   return draftedAny;
@@ -1563,3 +1632,6 @@ window.sendCustomDiscordPing = sendCustomDiscordPing;
 window.sendCustomUserPing = sendCustomUserPing;
 window.postDiscordWebhook = postDiscordWebhook;
 window.sendManualPickDiscordPing = sendManualPickDiscordPing;
+window.previewMissedPick = previewMissedPick;
+window.submitMissedPick = submitMissedPick;
+window.adminAddManualPokemon = adminAddManualPokemon;

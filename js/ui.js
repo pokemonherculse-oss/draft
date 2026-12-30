@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=28";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=28";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=28";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=29";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=29";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=29";
 
 export function viewAdmin(el) {
   const ps = getPlayers(), full = ps.length === MAX_PLAYERS;
@@ -67,6 +67,41 @@ export function viewAdmin(el) {
         <button class="btn btn-primary btn-sm" onclick="sendCustomDiscordPing(1)">Send to Pool_A</button>
         <button class="btn btn-primary btn-sm" onclick="sendCustomDiscordPing(2)">Send to Pool_B</button>
         <button class="btn btn-success btn-sm" onclick="sendCustomDiscordPing('both')">Send to Both Pools</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Admin — Manual Pokémon Assignment</h2>
+          <div class="card-sub">Directly add a Pokémon to any player's roster (validates pool availability, max 10 mons, and 100-pt budget).</div>
+        </div>
+      </div>
+      <div class="grid-2" style="margin-bottom:12px;">
+        <div class="form-group" style="margin:0;">
+          <label>Select Player</label>
+          <select id="adminManualPickUser" style="width:100%;padding:9px 10px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;">
+            <option value="">— Select Player —</option>
+            ${state.users.filter(u => u.role !== "admin").map(u => {
+              const m = getMeta(u.id);
+              const pLabel = m.draftGroupId ? (m.draftGroupId === 1 ? "Pool_A" : "Pool_B") : "Unassigned";
+              const missedTxt = (m.missedPicks || 0) > 0 ? ` • ${m.missedPicks} missed` : "";
+              return `<option value="${u.id}">${u.username} (${pLabel} • ${m.roster.length}/10 • ${BUDGET - m.pointsSpent} pts left${missedTxt})</option>`;
+            }).join("")}
+          </select>
+        </div>
+        <div class="form-group" style="margin:0;">
+          <label>Pokémon Name</label>
+          <input id="adminManualPickMon" list="adminManualMonList" placeholder="Type Pokémon name..." />
+          <datalist id="adminManualMonList">${POKEMON_POOL.map(p => `<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join("")}</datalist>
+        </div>
+      </div>
+      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;cursor:pointer;margin:0;">
+          <input type="checkbox" id="adminManualPickDecrementMissed" checked />
+          Count as missed-turn pick (decrements missed count if player has any)
+        </label>
+        <button class="btn btn-success btn-sm" onclick="adminAddManualPokemon()">+ Add Pokémon to Player</button>
       </div>
     </div>
 
@@ -189,7 +224,17 @@ export function viewPlayerDraft(el, currentUser) {
     </div>
     ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • ${m.roster.length===0?'1st pick: 6 hrs':'Later picks: 2 hrs'}</div><div style="font-size:1.25rem;font-weight:800;">${isMine?'⚡ IT IS YOUR TURN TO DRAFT':getUser(turn.playerId).username+' is picking...'}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:`<div class="card"><div class="card-sub">${g.draftComplete?'Draft complete! Check your 12-slot roster.':'Waiting for Admin to start the draft.'}</div></div>`}
 
-    ${isMine?`<div class="card"><div class="card-header"><h2>Make Your Draft Pick</h2><span class="badge b-green"><span class="live-dot" style="background:#34d399;box-shadow:0 0 8px #34d399;"></span> YOUR TURN${(getMeta(currentUser.id).missedPicks||0)>0 ? (() => { const _mm = getMeta(currentUser.id); const _rem = (_mm.missedPicks||0) + (_mm.tookCurrentTurnPick ? 0 : 1); return ` • ${_rem} pick(s) left (${_mm.missedPicks} skipped${_mm.tookCurrentTurnPick ? "" : " + 1 current"})`; })() : ""}</span></div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="pickName" list="monList" placeholder="Type Pokémon name..." oninput="previewPick()" /><datalist id="monList">${(() => { const _taken = getDraftedInPool(g.id); return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p=>`<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join(""); })()}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="pickPass" type="password" placeholder="Enter your password" /></div></div><div id="pickPreview"></div><button class="btn btn-success" style="margin-top:14px;" onclick="submitPick()">Confirm Selection</button></div>`:""}
+    ${isMine?`<div class="card"><div class="card-header"><h2>Make Your Draft Pick</h2><span class="badge b-green"><span class="live-dot" style="background:#34d399;box-shadow:0 0 8px #34d399;"></span> YOUR TURN</span></div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="pickName" list="monList" placeholder="Type Pokémon name..." oninput="previewPick()" /><datalist id="monList">${(() => { const _taken = getDraftedInPool(g.id); return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p=>`<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join(""); })()}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="pickPass" type="password" placeholder="Enter your password" /></div></div><div id="pickPreview"></div><button class="btn btn-success" style="margin-top:14px;" onclick="submitPick()">Confirm Selection</button></div>`:""}
+
+    ${(() => {
+      const _mm = getMeta(currentUser.id);
+      const _owed = _mm.missedPicks || 0;
+      const _canClaim = g.draftStarted && !g.draftPaused && _owed > 0 && _mm.roster.length < MAX_PICK_MONS && _mm.pointsSpent < BUDGET;
+      if (!_canClaim) return "";
+      const _taken = getDraftedInPool(g.id);
+      const _opts = POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p => `<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join("");
+      return `<div class="card" style="border:1px solid rgba(139,92,246,0.45);"><div class="card-header"><h2>Catch-Up Missed Turn Pick</h2><span class="badge b-purple">${_owed} missed pick${_owed>1?"s":""} available (pick anytime)</span></div><div class="card-sub" style="margin-bottom:12px;">You missed ${_owed} turn${_owed>1?"s":""}. Pick your Pokémon right now without waiting for your next turn.</div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="missedPickName" list="missedMonList" placeholder="Type Pokémon name..." oninput="previewMissedPick()" /><datalist id="missedMonList">${_opts}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="missedPickPass" type="password" placeholder="Enter your password" /></div></div><div id="missedPickPreview"></div><button class="btn btn-purple" style="margin-top:14px;" onclick="submitMissedPick()">Claim Missed Pick</button></div>`;
+    })()}
     <div class="card queue-card">
       <div class="card-header">
         <div>
