@@ -496,11 +496,12 @@ function submitPick() {
   m.pointsSpent += mon.points;
   pruneTakenFromPoolQueues(g.id, mon.name.toLowerCase());
   recordRoundPick(g, prevRound, currentUser.id, mon.name, wasMissedPick);
-  if (wasMissedPick) {
-    postDiscordWebhook(g.id, `${formatDiscordMention(currentUser)} picked ${mon.name} for his missing turn`);
-  } else {
-    postDiscordWebhook(g.id, `${formatDiscordMention(currentUser)} picked ${mon.name}`);
-  }
+  const pickEventKey = `pick_${g.id}_${prevRound}_${currentUser.id}_${mon.name}_${m.roster.length}`;
+  const pickMsg = wasMissedPick
+    ? `${formatDiscordMention(currentUser)} picked ${mon.name} for his missing turn`
+    : `${formatDiscordMention(currentUser)} picked ${mon.name}`;
+  g.lastPickEvent = { key: pickEventKey, msg: pickMsg, ts: Date.now() };
+  postDiscordWebhook(g.id, pickMsg, pickEventKey);
   if ((m.missedPicks || 0) > 0 && m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET) {
     m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
     toast(`Picked ${mon.name}! (${m.missedPicks + 1} pick(s) remaining on your turn)`);
@@ -576,6 +577,9 @@ initFirebase(
     if (Array.isArray(state.draftGroups)) {
       let anyAutoDrafted = false;
       state.draftGroups.forEach(g => {
+        if (g.lastPickEvent && g.lastPickEvent.key && g.lastPickEvent.msg && (Date.now() - (g.lastPickEvent.ts || 0) < 60000)) {
+          postDiscordWebhook(g.id, g.lastPickEvent.msg, g.lastPickEvent.key);
+        }
         if (g.draftStarted && !g.draftComplete && !g.draftPaused) {
           if (processAutoDraftQueue(g)) {
             anyAutoDrafted = true;
@@ -877,9 +881,14 @@ function formatDiscordMention(u) {
   return `@${u.username}`;
 }
 
-function postDiscordWebhook(groupId, content) {
+const _sentEventKeys = new Set();
+function postDiscordWebhook(groupId, content, eventKey) {
   const webhookUrl = getPoolWebhookUrl(groupId);
   if (!webhookUrl || !content) return;
+  if (eventKey) {
+    if (_sentEventKeys.has(eventKey)) return;
+    _sentEventKeys.add(eventKey);
+  }
   fetch(webhookUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -887,6 +896,8 @@ function postDiscordWebhook(groupId, content) {
       content,
       allowed_mentions: { parse: ["users"] }
     })
+  }).then(res => {
+    if (!res.ok) console.warn("Discord webhook status:", res.status);
   }).catch(err => console.warn("Discord webhook ping failed:", err));
 }
 
@@ -1427,3 +1438,5 @@ window.getPoolWebhookUrl = getPoolWebhookUrl;
 window.sendCustomDiscordPing = sendCustomDiscordPing;
 
 window.sendCustomUserPing = sendCustomUserPing;
+
+window.postDiscordWebhook = postDiscordWebhook;
