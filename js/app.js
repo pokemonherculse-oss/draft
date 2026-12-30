@@ -8,20 +8,20 @@ import {
   SESSION_KEY,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=24";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=24";
+} from "./config.js?v=27";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=27";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=24";
+} from "./state.js?v=27";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=24";
+} from "./ui.js?v=27";
 
 let currentUser = null;
 let currentTab = "";
@@ -288,10 +288,13 @@ async function skipTurn(gid) {
   const curTurn = getSnakeTurn(g.draftOrder, g.pickIndex);
   if (curTurn && curTurn.playerId) {
     const cm = getMeta(curTurn.playerId);
-    cm.missedPicks = (cm.missedPicks || 0) + 1;
+    if (!cm.tookCurrentTurnPick) {
+      cm.missedPicks = (cm.missedPicks || 0) + 1;
+    }
+    cm.tookCurrentTurnPick = false;
     cm.skipCount = (cm.skipCount || 0) + 1;
     const cu = getUser(curTurn.playerId);
-    postDiscordWebhook(g.id, `${formatDiscordMention(cu)} skipped`, `skip_${g.id}_${g.pickIndex}_${curTurn.playerId}`);
+    sendSkipDiscordPing(g, cu, curTurn.round, g.pickIndex);
   }
   const prevRound = curTurn ? curTurn.round : null;
   const nxt = findNextEligible(g, g.pickIndex + 1);
@@ -496,18 +499,24 @@ function submitPick() {
   const curTurn = getSnakeTurn(g.draftOrder, g.pickIndex);
   const prevRound = curTurn ? curTurn.round : null;
   const prevPickIndex = g.pickIndex;
-  const wasMissedPick = (m.missedPicks || 0) > 0;
+  const isSkippedMakeUp = !!m.tookCurrentTurnPick && (m.missedPicks || 0) > 0;
   const activeUser = getUser(currentUser.id) || currentUser;
   m.roster.push({ ...mon });
   m.pointsSpent += mon.points;
   pruneTakenFromPoolQueues(g.id, mon.name.toLowerCase());
-  recordRoundPick(g, prevRound, activeUser.id, mon.name, wasMissedPick);
-  sendManualPickDiscordPing(g, activeUser, mon.name, prevRound, prevPickIndex, wasMissedPick);
-  if ((m.missedPicks || 0) > 0 && m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET) {
+  recordRoundPick(g, prevRound, activeUser.id, mon.name, isSkippedMakeUp);
+  sendManualPickDiscordPing(g, activeUser, mon.name, prevRound, prevPickIndex, isSkippedMakeUp);
+  const canStillPick = m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET;
+  if (!isSkippedMakeUp && (m.missedPicks || 0) > 0 && canStillPick) {
+    m.tookCurrentTurnPick = true;
+    toast(`Picked ${mon.name}! (${m.missedPicks} skipped pick(s) remaining on your turn)`);
+  } else if (isSkippedMakeUp && (m.missedPicks || 0) > 1 && canStillPick) {
     m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
-    toast(`Picked ${mon.name}! (${m.missedPicks + 1} pick(s) remaining on your turn)`);
+    toast(`Picked ${mon.name}! (${m.missedPicks} skipped pick(s) remaining on your turn)`);
   } else {
-    m.missedPicks = 0;
+    if (isSkippedMakeUp) m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
+    if (!canStillPick) m.missedPicks = 0;
+    m.tookCurrentTurnPick = false;
     const nxt = findNextEligible(g, g.pickIndex + 1);
     if (nxt === -1) {
       g.draftComplete = true;
@@ -870,6 +879,8 @@ function formatDiscordMention(u) {
 }
 
 const _sentWebhookKeys = new Set();
+const _webhookQueues = {};
+
 function _hasSentWebhookKey(group, key) {
   if (!key) return false;
   if (_sentWebhookKeys.has(key)) return true;
@@ -902,39 +913,98 @@ function _markSentWebhookKey(group, key) {
   } catch {}
 }
 
-function postDiscordWebhook(groupId, content, dedupKey = null) {
+function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null) {
   const webhookUrl = getPoolWebhookUrl(groupId);
-  if (!webhookUrl || !content) return Promise.resolve(false);
+  if (!webhookUrl || !payloadOrContent) return Promise.resolve(false);
   const group = Array.isArray(state.draftGroups) ? state.draftGroups.find(x => x.id === groupId) : null;
-  if (dedupKey) {
-    if (_hasSentWebhookKey(group, dedupKey)) return Promise.resolve(false);
-    _markSentWebhookKey(group, dedupKey);
-  }
-  return fetch(webhookUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      content,
-      allowed_mentions: { parse: ["users"] }
+  const payload = typeof payloadOrContent === "string"
+    ? { content: payloadOrContent, allowed_mentions: { parse: ["users"] } }
+    : { allowed_mentions: { parse: ["users"] }, ...payloadOrContent };
+  const effectiveKey = dedupKey || `auto_${groupId}_${JSON.stringify(payload).slice(0, 120)}`;
+  if (_hasSentWebhookKey(group, effectiveKey)) return Promise.resolve(false);
+  _markSentWebhookKey(group, effectiveKey);
+
+  const qKey = String(groupId || "global");
+  const prev = _webhookQueues[qKey] || Promise.resolve();
+  const next = prev.then(() =>
+    fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
     })
-  })
-    .then(res => {
-      if (!res.ok) console.warn("Discord webhook returned status:", res.status);
-      return res.ok;
-    })
-    .catch(err => {
-      console.warn("Discord webhook ping failed:", err);
-      return false;
-    });
+      .then(res => {
+        if (!res.ok) console.warn("Discord webhook returned status:", res.status);
+        return new Promise(r => setTimeout(() => r(res.ok), 400));
+      })
+      .catch(err => {
+        console.warn("Discord webhook ping failed:", err);
+        return false;
+      })
+  );
+  _webhookQueues[qKey] = next.catch(() => {});
+  return next;
 }
 
-function sendManualPickDiscordPing(group, user, pokemonName, round, pickIndex, isMissed) {
+function sendManualPickDiscordPing(group, user, pokemonName, round, pickIndex, isSkippedMakeUp) {
   if (!group || !user || !pokemonName) return;
   const key = `pick_${group.id}_${round}_${pickIndex}_${user.id}_${pokemonName.toLowerCase()}`;
-  const text = isMissed
-    ? `${formatDiscordMention(user)} picked ${pokemonName} for skipped turn`
-    : `${formatDiscordMention(user)} - picked ${pokemonName}`;
-  postDiscordWebhook(group.id, text, key);
+  const mention = formatDiscordMention(user);
+  const payload = isSkippedMakeUp
+    ? {
+        embeds: [{
+          title: "🔄 Skipped Turn Make-Up Pick",
+          description: `${mention} picked **${pokemonName}** for his skipped turn`,
+          color: 0x8B5CF6,
+          footer: { text: `${group.name} • Round ${round}` }
+        }]
+      }
+    : {
+        embeds: [{
+          title: "✅ Draft Pick",
+          description: `${mention} picked **${pokemonName}**`,
+          color: 0x10B981,
+          footer: { text: `${group.name} • Round ${round}` }
+        }]
+      };
+  postDiscordWebhook(group.id, payload, key);
+}
+
+function sendQueuePickDiscordPing(group, user, pokemonName, round, pickIndex, isSkippedMakeUp) {
+  if (!group || !user || !pokemonName) return;
+  const key = `pick_${group.id}_${round}_${pickIndex}_${user.id}_${pokemonName.toLowerCase()}`;
+  const mention = formatDiscordMention(user);
+  const payload = isSkippedMakeUp
+    ? {
+        embeds: [{
+          title: "🔄 Skipped Turn Make-Up Pick (Queue)",
+          description: `${mention} picked **${pokemonName}** for his skipped turn`,
+          color: 0x8B5CF6,
+          footer: { text: `${group.name} • Round ${round}` }
+        }]
+      }
+    : {
+        embeds: [{
+          title: "🤖 Auto-Draft Pick (Queue)",
+          description: `${mention} picked **${pokemonName}** by queue`,
+          color: 0x06B6D4,
+          footer: { text: `${group.name} • Round ${round}` }
+        }]
+      };
+  postDiscordWebhook(group.id, payload, key);
+}
+
+function sendSkipDiscordPing(group, user, round, pickIndex) {
+  if (!group || !user) return;
+  const key = `skip_${group.id}_${pickIndex}_${user.id}`;
+  const mention = formatDiscordMention(user);
+  postDiscordWebhook(group.id, {
+    embeds: [{
+      title: "⏭️ Turn Skipped",
+      description: `${mention} was skipped.`,
+      color: 0xEF4444,
+      footer: { text: `${group.name}${round ? ` • Round ${round}` : ""}` }
+    }]
+  }, key);
 }
 
 function recordRoundPick(group, round, playerId, pokemonName, isMissed) {
@@ -950,32 +1020,49 @@ function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
   if (!roundEnded) return;
   if (!Array.isArray(group.announcedRounds)) group.announcedRounds = [];
   if (group.announcedRounds.includes(prevRound)) return;
+  const order = Array.isArray(group.draftOrder) ? group.draftOrder : [];
   const picks = (group.roundPicks && Array.isArray(group.roundPicks[prevRound])) ? group.roundPicks[prevRound] : [];
-  if (picks.length === 0) return;
+  if (order.length === 0 && picks.length === 0) return;
   group.announcedRounds.push(prevRound);
-  const lines = picks.map(p => {
-    const u = getUser(p.playerId);
-    return `${formatDiscordMention(u)} - ${p.pokemon}`;
+  const n = order.length;
+  const isForward = prevRound % 2 === 1;
+  const orderedIndices = [];
+  if (isForward) {
+    for (let i = 0; i < n; i++) orderedIndices.push(i);
+  } else {
+    for (let i = n - 1; i >= 0; i--) orderedIndices.push(i);
+  }
+  const lines = orderedIndices.map(idx => {
+    const pid = order[idx];
+    const u = getUser(pid);
+    const pos = idx + 1;
+    const playerPicks = picks.filter(p => p.playerId === pid);
+    if (playerPicks.length === 0) {
+      return `**${pos}.** ${formatDiscordMention(u)} — *Skipped*`;
+    }
+    const monText = playerPicks.map(p => p.isMissed ? `**${p.pokemon}** *(skipped turn)*` : `**${p.pokemon}**`).join(", ");
+    return `**${pos}.** ${formatDiscordMention(u)} — ${monText}`;
   });
-  const msg = `**Round ${prevRound} Complete!**\n${lines.join("\n")}`;
-  postDiscordWebhook(group.id, msg, `round_${group.id}_${prevRound}`);
+  const dirLabel = isForward ? `1 → ${n}` : `${n} → 1`;
+  postDiscordWebhook(group.id, {
+    embeds: [{
+      title: `🏆 Round ${prevRound} Complete! (${dirLabel})`,
+      description: lines.join("\n"),
+      color: 0x6366F1,
+      footer: { text: `${group.name} • Round ${prevRound} Summary` }
+    }]
+  }, `round_${group.id}_${prevRound}`);
 }
 
+const _sentPingKeys = new Set();
 function sendDiscordTurnPing(group) {
   if (!group || !group.draftStarted || group.draftComplete || group.draftPaused) return;
   const webhookUrl = getPoolWebhookUrl(group.id);
   if (!webhookUrl) return;
   const turn = getSnakeTurn(group.draftOrder, group.pickIndex);
   if (!turn) return;
-  const pingKey = `${group.id}_${group.pickIndex}_${turn.playerId}`;
-  if (group.lastPingKey === pingKey || _sentPingKeys.has(pingKey)) return;
-  try {
-    const lsKey = `last_ping_pool_${group.id}`;
-    if (localStorage.getItem(lsKey) === pingKey) return;
-    localStorage.setItem(lsKey, pingKey);
-  } catch {}
-  _sentPingKeys.add(pingKey);
-  group.lastPingKey = pingKey;
+  const pingKey = `turn_${group.id}_${group.pickIndex}_${turn.playerId}`;
+  if (group.lastPingKey === pingKey || _sentPingKeys.has(pingKey) || _hasSentWebhookKey(group, pingKey)) return;
   const m = getMeta(turn.playerId);
   if (m && Array.isArray(m.queue) && m.queue.length > 0) {
     const taken = getDraftedInPool(group.id);
@@ -987,20 +1074,20 @@ function sendDiscordTurnPing(group) {
   }
   const u = getUser(turn.playerId);
   if (!u) return;
-  const mention = u.discordUid
-    ? `<@${u.discordUid.replace(/[^0-9]/g, "")}>`
-    : (u.discordUsername ? `@${u.discordUsername}` : u.username);
+  _sentPingKeys.add(pingKey);
+  group.lastPingKey = pingKey;
+  const mention = formatDiscordMention(u);
   const mins = Math.max(1, Math.round((group.deadline - Date.now()) / 60000));
   const hrsText = mins >= 60 ? `${(mins / 60).toFixed(1).replace(/\.0$/, "")} hr(s)` : `${mins} min`;
-  const payload = {
-    content: `ur time to pick now ${mention} (${group.name}, Round ${turn.round} • ${hrsText} left)`,
-    allowed_mentions: { parse: ["users"] }
-  };
-  fetch(webhookUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  }).catch(err => console.warn("Discord webhook ping failed:", err));
+  postDiscordWebhook(group.id, {
+    content: mention,
+    embeds: [{
+      title: "⏰ Your Turn to Pick!",
+      description: `It's your turn, ${mention}!\nTime left: **${hrsText}**`,
+      color: 0xF59E0B,
+      footer: { text: `${group.name} • Round ${turn.round}` }
+    }]
+  }, pingKey);
 }
 
 
@@ -1411,26 +1498,26 @@ function processAutoDraftQueue(g) {
     }
     if (!chosenMon) break;
     // Draft the chosen mon and remove only that mon from the pool's queues (remaining stay!)
-    const wasMissedPick = (m.missedPicks || 0) > 0;
+    const isSkippedMakeUp = !!m.tookCurrentTurnPick && (m.missedPicks || 0) > 0;
     m.roster.push({ ...chosenMon });
     m.pointsSpent += chosenMon.points;
     m.queue.splice(chosenIdx, 1);
     pruneTakenFromPoolQueues(g.id, chosenMon.name.toLowerCase());
     draftedAny = true;
     const u = getUser(pid);
-    recordRoundPick(g, turn.round, pid, chosenMon.name, wasMissedPick);
-    const qPickKey = `pick_${g.id}_${turn.round}_${g.pickIndex}_${pid}_${chosenMon.name.toLowerCase()}`;
-    if (wasMissedPick) {
-      postDiscordWebhook(g.id, `${formatDiscordMention(u)} picked ${chosenMon.name} for skipped turn`, qPickKey);
-    } else {
-      postDiscordWebhook(g.id, `${formatDiscordMention(u)} - picked ${chosenMon.name}`, qPickKey);
-    }
+    recordRoundPick(g, turn.round, pid, chosenMon.name, isSkippedMakeUp);
+    sendQueuePickDiscordPing(g, u, chosenMon.name, turn.round, g.pickIndex, isSkippedMakeUp);
     toast(`Auto-drafted ${chosenMon.name} (${chosenMon.points} pts) for ${u ? u.username : "Player"} from queue!`);
     // If player owes missed make-up picks, stay on their turn
-    if ((m.missedPicks || 0) > 0 && m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET) {
+    const canStillPick = m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET;
+    if (!isSkippedMakeUp && (m.missedPicks || 0) > 0 && canStillPick) {
+      m.tookCurrentTurnPick = true;
+    } else if (isSkippedMakeUp && (m.missedPicks || 0) > 1 && canStillPick) {
       m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
     } else {
-      m.missedPicks = 0;
+      if (isSkippedMakeUp) m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
+      if (!canStillPick) m.missedPicks = 0;
+      m.tookCurrentTurnPick = false;
       const nxt = findNextEligible(g, g.pickIndex + 1);
       if (nxt === -1) {
         g.draftComplete = true;
