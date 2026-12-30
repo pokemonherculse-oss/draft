@@ -519,7 +519,8 @@ Object.assign(window, {
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
   generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
-  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue, togglePauseDraft
+  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile,
+  sendCustomDiscordPing, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue, togglePauseDraft
 });
 
 // Instant load from cached session (no login prompt on refresh)
@@ -827,9 +828,14 @@ async function adminRemoveFromPlayoff(stage, mid, pid) {
   saveState(toast);
 }
 
+function getPoolWebhookUrl(groupId) {
+  if (groupId === 1) return (state.webhookPoolA || state.poolAWebhook || DISCORD_WEBHOOK_POOL_1 || "").trim();
+  return (state.webhookPoolB || state.poolBWebhook || DISCORD_WEBHOOK_POOL_2 || "").trim();
+}
+
 function sendDiscordTurnPing(group) {
   if (!group || !group.draftStarted || group.draftComplete) return;
-  const webhookUrl = group.id === 1 ? DISCORD_WEBHOOK_POOL_1 : DISCORD_WEBHOOK_POOL_2;
+  const webhookUrl = getPoolWebhookUrl(group.id);
   if (!webhookUrl) return;
   const turn = getSnakeTurn(group.draftOrder, group.pickIndex);
   if (!turn) return;
@@ -849,6 +855,43 @@ function sendDiscordTurnPing(group) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
   }).catch(err => console.warn("Discord webhook ping failed:", err));
+}
+
+
+function sendCustomDiscordPing(targetPool) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const msgEl = document.getElementById("adminCustomPingMsg");
+  const msg = (msgEl?.value || "").trim();
+  if (!msg) return toast("Type a message to send first.");
+  const poolIds = targetPool === "both" ? [1, 2] : [Number(targetPool)];
+  let sentCount = 0;
+  let missing = [];
+  poolIds.forEach(gid => {
+    const url = getPoolWebhookUrl(gid);
+    if (!url) {
+      missing.push(gid === 1 ? "Pool_A (webhookPoolA)" : "Pool_B (webhookPoolB)");
+      return;
+    }
+    sentCount++;
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: msg,
+        allowed_mentions: { parse: ["users", "roles", "everyone"] }
+      })
+    }).catch(err => {
+      console.warn("Custom Discord ping failed:", err);
+      toast(`Failed to send ping to Pool ${gid}.`);
+    });
+  });
+  if (sentCount > 0) {
+    if (msgEl) msgEl.value = "";
+    toast(`Sent custom Discord ping to ${targetPool === "both" ? "Pool_A & Pool_B" : (targetPool === 1 ? "Pool_A" : "Pool_B")}!`);
+  }
+  if (missing.length > 0) {
+    toast(`Missing Firestore webhook URL for: ${missing.join(", ")}`);
+  }
 }
 
 function saveMyDiscordProfile() {

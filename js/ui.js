@@ -41,6 +41,24 @@ export function viewAdmin(el) {
       `).join("")}
     </div>
 
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Custom Discord Ping (Admin)</h2>
+          <div class="card-sub">Send any announcement or reminder directly to Pool_A, Pool_B, or both via your Firestore webhooks (<code>webhookPoolA</code> / <code>webhookPoolB</code>).</div>
+        </div>
+      </div>
+      <div class="form-group" style="margin-bottom:12px;">
+        <textarea id="adminCustomPingMsg" rows="3" placeholder="Type your custom Discord message here (supports @everyone, <@userId>, etc.)..." style="width:100%;padding:10px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;resize:vertical;"></textarea>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" onclick="sendCustomDiscordPing(1)">Send to Pool_A</button>
+        <button class="btn btn-primary btn-sm" onclick="sendCustomDiscordPing(2)">Send to Pool_B</button>
+        <button class="btn btn-success btn-sm" onclick="sendCustomDiscordPing('both')">Send to Both Pools</button>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-header"><div><h2>Phase 2 — Battle Groups (8 × 4) &amp; 7-Week Season</h2><div class="card-sub">Roll 4 battle groups of 8, generate the 7-week round-robin, and launch Top-12 playoffs after Week 7.</div></div></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
