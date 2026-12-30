@@ -1180,9 +1180,7 @@ function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
     return `\`#${String(pos).padStart(2, "0")}\` ${formatDiscordMention(u)} — ${monText}`;
   });
   const dirLabel = isForward ? `1 → ${n}` : `${n} → 1`;
-  const allMentions = orderedIndices.map(idx => formatDiscordMention(getUser(order[idx]))).join(" ");
   postDiscordWebhook(group.id, {
-    content: `🏆 **Round ${prevRound} Complete!** (${dirLabel})\n${allMentions}`,
     embeds: [{
       title: `🏆 Round ${prevRound} Complete! (${dirLabel})`,
       description: lines.join("\n"),
