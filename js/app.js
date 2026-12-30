@@ -10,20 +10,20 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=34";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=34";
+} from "./config.js?v=36";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=36";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
-  generateRoundRobin, getGroupStandings
-} from "./state.js?v=34";
+  generateRoundRobin, getGroupStandings, claimTurnPingLock
+} from "./state.js?v=36";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=34";
+} from "./ui.js?v=36";
 
 let currentUser = null;
 let currentTab = "";
@@ -671,7 +671,8 @@ initFirebase(
       const refreshed = state.users.find(u => u.id === currentUser.id);
       if (refreshed) currentUser = refreshed;
     }
-    // Passive Firestore snapshots only sync UI; auto-draft & Discord pings run only on the initiating client
+    // Passive Firestore snapshots sync UI + arm the atomic 4.5s Turn Ping Watchdog (rescues missed turn pings via Firestore transaction)
+    scheduleTurnPingWatchdog();
     if (currentUser) renderTabs();
   },
   (adminUser) => {
@@ -1025,7 +1026,7 @@ function _unmarkSentWebhookKey(group, key) {
   } catch {}
 }
 
-function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null) {
+function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null, onSuccess = null) {
   const webhookUrl = getPoolWebhookUrl(groupId);
   if (!webhookUrl || !payloadOrContent) return Promise.resolve(false);
   const group = Array.isArray(state.draftGroups) ? state.draftGroups.find(x => x.id === groupId) : null;
@@ -1034,7 +1035,8 @@ function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null) {
     : { allowed_mentions: { parse: ["users"] }, ...payloadOrContent };
   const effectiveKey = dedupKey || `auto_${groupId}_${JSON.stringify(payload).slice(0, 120)}`;
   if (_hasSentWebhookKey(group, effectiveKey)) return Promise.resolve(false);
-  _markSentWebhookKey(group, effectiveKey);
+  // Mark in-memory immediately to prevent same-tab double-send, but only persist to Firestore/localStorage once delivered
+  _sentWebhookKeys.add(effectiveKey);
 
   const qKey = String(groupId || "global");
   const prev = _webhookQueues[qKey] || Promise.resolve();
@@ -1052,23 +1054,23 @@ function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null) {
         });
         if (res.ok) return true;
         if (res.status === 429) {
-          let retryMs = 2500;
+          let retryMs = 2000;
           try {
             const data = await res.json();
-            if (data && data.retry_after) retryMs = Math.ceil(Number(data.retry_after) * 1000) + 400;
+            if (data && data.retry_after) retryMs = Math.ceil(Number(data.retry_after) * 1000) + 300;
           } catch {}
           await new Promise(r => setTimeout(r, retryMs));
           continue;
         }
         if (res.status >= 500 && attempt < maxAttempts) {
-          await new Promise(r => setTimeout(r, 1500 * attempt));
+          await new Promise(r => setTimeout(r, 1000 * attempt));
           continue;
         }
         console.warn("Discord webhook returned status:", res.status);
         return false;
       } catch (err) {
         if (attempt < maxAttempts) {
-          await new Promise(r => setTimeout(r, 1500 * attempt));
+          await new Promise(r => setTimeout(r, 1000 * attempt));
           continue;
         }
         console.warn("Discord webhook ping failed:", err);
@@ -1081,10 +1083,13 @@ function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null) {
   const next = prev.then(async () => {
     try {
       const ok = await sendWithRetry();
-      if (!ok) {
+      if (ok) {
+        _markSentWebhookKey(group, effectiveKey);
+        if (typeof onSuccess === "function") onSuccess();
+      } else {
         _unmarkSentWebhookKey(group, effectiveKey);
       }
-      await new Promise(r => setTimeout(r, 2000));
+      await new Promise(r => setTimeout(r, 600));
       return ok;
     } finally {
       _pendingWebhookCount = Math.max(0, _pendingWebhookCount - 1);
@@ -1258,16 +1263,18 @@ function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
   }, `round_${group.id}_${prevRound}`);
 }
 
-function sendDiscordTurnPing(group) {
+function sendDiscordTurnPing(group, force = false) {
   if (!group || !group.draftStarted || group.draftComplete || group.draftPaused) return;
   const webhookUrl = getPoolWebhookUrl(group.id);
   if (!webhookUrl) return;
   const turn = getSnakeTurn(group.draftOrder, group.pickIndex);
   if (!turn) return;
-  const pingKey = `turn_${group.id}_${group.pickIndex}_${turn.playerId}`;
-  if (group.lastPingKey === pingKey || _sentPingKeys.has(pingKey) || _hasSentWebhookKey(group, pingKey)) return;
+  const pingKey = force
+    ? `turn_manual_${group.id}_${group.pickIndex}_${turn.playerId}_${Date.now()}`
+    : `turn_${group.id}_${group.pickIndex}_${turn.playerId}`;
+  if (!force && (group.lastPingKey === pingKey || _sentPingKeys.has(pingKey) || _hasSentWebhookKey(group, pingKey))) return;
   const m = getMeta(turn.playerId);
-  if (m && Array.isArray(m.queue) && m.queue.length > 0) {
+  if (!force && m && Array.isArray(m.queue) && m.queue.length > 0) {
     const taken = getDraftedInPool(group.id);
     const hasValidQueued = m.queue.some(n => {
       const c = POKEMON_MAP[String(n || "").toLowerCase()];
@@ -1277,8 +1284,7 @@ function sendDiscordTurnPing(group) {
   }
   const u = getUser(turn.playerId);
   if (!u) return;
-  _sentPingKeys.add(pingKey);
-  group.lastPingKey = pingKey;
+  if (!force) _sentPingKeys.add(pingKey);
   const mention = formatDiscordMention(u);
   const remMs = (group.deadline && Number.isFinite(group.deadline)) ? Math.max(60000, group.deadline - Date.now()) : LATER_PICK_MS;
   const mins = Math.max(1, Math.round(remMs / 60000));
@@ -1298,7 +1304,74 @@ function sendDiscordTurnPing(group) {
       footer: { text: `${group.name} • Round ${turn.round}` },
       timestamp: new Date().toISOString()
     }]
-  }, pingKey);
+  }, pingKey, () => {
+    if (!force) {
+      group.lastPingKey = pingKey;
+      saveState(() => {});
+    }
+  });
+}
+
+
+const _turnWatchdogTimers = {};
+function scheduleTurnPingWatchdog() {
+  if (!Array.isArray(state.draftGroups)) return;
+  state.draftGroups.forEach(g => {
+    const gid = g.id;
+    if (!g.draftStarted || g.draftComplete || g.draftPaused) {
+      if (_turnWatchdogTimers[gid]) {
+        clearTimeout(_turnWatchdogTimers[gid].timer);
+        delete _turnWatchdogTimers[gid];
+      }
+      return;
+    }
+    const turn = getSnakeTurn(g.draftOrder, g.pickIndex);
+    if (!turn || !turn.playerId) return;
+    const pingKey = `turn_${gid}_${g.pickIndex}_${turn.playerId}`;
+    if (g.lastPingKey === pingKey || _sentPingKeys.has(pingKey) || _hasSentWebhookKey(g, pingKey)) {
+      if (_turnWatchdogTimers[gid]) {
+        clearTimeout(_turnWatchdogTimers[gid].timer);
+        delete _turnWatchdogTimers[gid];
+      }
+      return;
+    }
+    const m = getMeta(turn.playerId);
+    if (m && Array.isArray(m.queue) && m.queue.length > 0) {
+      const taken = getDraftedInPool(gid);
+      const hasValidQueued = m.queue.some(n => {
+        const c = POKEMON_MAP[String(n || "").toLowerCase()];
+        return c && !taken.has(c.name.toLowerCase()) && m.pointsSpent + c.points <= BUDGET;
+      });
+      if (hasValidQueued) return;
+    }
+    if (_turnWatchdogTimers[gid] && _turnWatchdogTimers[gid].pingKey === pingKey) return;
+    if (_turnWatchdogTimers[gid]) clearTimeout(_turnWatchdogTimers[gid].timer);
+    const timer = setTimeout(async () => {
+      delete _turnWatchdogTimers[gid];
+      const latestG = Array.isArray(state.draftGroups) ? state.draftGroups.find(x => x.id === gid) : null;
+      if (!latestG || !latestG.draftStarted || latestG.draftComplete || latestG.draftPaused) return;
+      const latestTurn = getSnakeTurn(latestG.draftOrder, latestG.pickIndex);
+      if (!latestTurn || !latestTurn.playerId) return;
+      const latestKey = `turn_${gid}_${latestG.pickIndex}_${latestTurn.playerId}`;
+      if (latestKey !== pingKey) return;
+      if (latestG.lastPingKey === pingKey || _sentPingKeys.has(pingKey) || _hasSentWebhookKey(latestG, pingKey)) return;
+      const wonLock = await claimTurnPingLock(gid, pingKey);
+      if (!wonLock) return;
+      latestG.lastPingKey = pingKey;
+      _sentPingKeys.add(pingKey);
+      sendDiscordTurnPing(latestG, true);
+    }, 4500);
+    _turnWatchdogTimers[gid] = { pingKey, timer };
+  });
+}
+
+function adminPingCurrentTurn(gid) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const g = state.draftGroups.find(x => x.id === gid);
+  if (!g || !g.draftStarted || g.draftComplete) return toast("Draft is not active.");
+  if (g.draftPaused) return toast("Draft timer is paused.");
+  sendDiscordTurnPing(g, true);
+  toast(`Sent turn ping for ${g.name}!`);
 }
 
 
@@ -1783,3 +1856,4 @@ function adminSelectForManualPick(uid) {
 window.adminAddManualPokemon = adminAddManualPokemon;
 window.adminSelectForManualPick = adminSelectForManualPick;
 window.sendMakeUpPickDiscordPing = sendMakeUpPickDiscordPing;
+window.adminPingCurrentTurn = adminPingCurrentTurn;

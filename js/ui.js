@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, ROSTER_SLOTS } from "./config.js?v=34";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=34";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=34";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, ROSTER_SLOTS } from "./config.js?v=36";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=36";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=36";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -65,6 +65,7 @@ export function viewAdmin(el) {
             <button class="btn btn-success" ${g.playerIds.length>=2&&!g.draftStarted?'':'disabled'} onclick="startDraft(${g.id})">Start Draft</button>
             <button class="btn btn-secondary" ${g.draftStarted&&!g.draftComplete?'':'disabled'} onclick="skipTurn(${g.id})">Skip Turn</button>
             <button class="btn ${g.draftPaused?'btn-success':'btn-warning'}" ${g.draftStarted&&!g.draftComplete?'':'disabled'} onclick="togglePauseDraft(${g.id})">${g.draftPaused?'Resume Timer':'Stop Timer'}</button>
+            <button class="btn btn-primary" ${g.draftStarted&&!g.draftComplete&&!g.draftPaused?'':'disabled'} onclick="adminPingCurrentTurn(${g.id})">Ping Turn</button>
           </div>
         </div>
       `).join("")}

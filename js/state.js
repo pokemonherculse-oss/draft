@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getFirestore, doc, onSnapshot, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, onSnapshot, setDoc, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {
   getAuth,
   signInWithEmailAndPassword,
@@ -18,7 +18,7 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=34";
+} from "./config.js?v=36";
 
 export function defaultState() {
   return {
@@ -322,5 +322,38 @@ export async function verifyCurrentAuthUser() {
       return { ok: false, uid: auth.currentUser.uid, code };
     }
     return { ok: true, error: code };
+  }
+}
+
+
+export async function claimTurnPingLock(groupId, pingKey) {
+  if (!db || !leagueDocRef || !pingKey) return false;
+  if (auth && !auth.currentUser) {
+    try { await signInAnonymously(auth); } catch (e) {}
+  }
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(leagueDocRef);
+      if (!snap.exists()) return false;
+      const data = snap.data();
+      if (!Array.isArray(data.draftGroups)) return false;
+      const groups = data.draftGroups.map(x => ({ ...x }));
+      const idx = groups.findIndex(x => x.id === groupId);
+      if (idx === -1) return false;
+      const g = groups[idx];
+      if (!g.draftStarted || g.draftComplete || g.draftPaused) return false;
+      if (g.lastPingKey === pingKey) return false;
+      const sentKeys = Array.isArray(g.sentWebhookKeys) ? [...g.sentWebhookKeys] : [];
+      if (sentKeys.includes(pingKey)) return false;
+      g.lastPingKey = pingKey;
+      sentKeys.push(pingKey);
+      if (sentKeys.length > 200) sentKeys.shift();
+      g.sentWebhookKeys = sentKeys;
+      tx.update(leagueDocRef, { draftGroups: groups });
+      return true;
+    });
+  } catch (err) {
+    console.warn("Turn ping lock transaction aborted/failed:", err);
+    return false;
   }
 }
