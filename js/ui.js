@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, ROSTER_SLOTS } from "./config.js?v=31";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=31";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=31";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, ROSTER_SLOTS } from "./config.js?v=32";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=32";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=32";
 
 
 function getSkippedPlayersList(poolId = null) {

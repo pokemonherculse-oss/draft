@@ -10,20 +10,20 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=31";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=31";
+} from "./config.js?v=32";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=32";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=31";
+} from "./state.js?v=32";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=31";
+} from "./ui.js?v=32";
 
 let currentUser = null;
 let currentTab = "";
@@ -615,7 +615,8 @@ async function adminAddManualPokemon() {
       pokemonName: mon.name,
       group: g,
       round: curRound,
-      sourceLabel: "Admin Assigned"
+      sourceLabel: "Admin Assigned",
+      contentText: `🛠️ ${formatDiscordMention(u)} was assigned **${mon.name}** (Admin)`
     }), key);
   }
 
@@ -1034,7 +1035,7 @@ function _monSpriteUrl(pokemonName) {
   return `https://play.pokemonshowdown.com/sprites/dex/${toShowdownSlug(pokemonName)}.png`;
 }
 
-function _buildPickEmbed({ title, color, user, pokemonName, group, round, sourceLabel, extraNote = "" }) {
+function _buildPickEmbed({ title, color, user, pokemonName, group, round, sourceLabel, extraNote = "", contentText = "" }) {
   const mention = formatDiscordMention(user);
   const m = user ? getMeta(user.id) : null;
   const mon = POKEMON_MAP[String(pokemonName || "").toLowerCase()];
@@ -1058,12 +1059,13 @@ function _buildPickEmbed({ title, color, user, pokemonName, group, round, source
     timestamp: new Date().toISOString()
   };
   if (spriteUrl) embed.thumbnail = { url: spriteUrl };
-  return { embeds: [embed] };
+  return { content: contentText || `${mention} picked **${pokemonName}**`, embeds: [embed] };
 }
 
 function sendManualPickDiscordPing(group, user, pokemonName, round, pickIndex, isSkippedMakeUp) {
   if (!group || !user || !pokemonName) return;
   const key = `pick_${group.id}_${round}_${pickIndex}_${user.id}_${pokemonName.toLowerCase()}`;
+  const mention = formatDiscordMention(user);
   const payload = _buildPickEmbed({
     title: isSkippedMakeUp ? "🔄 Skipped Turn Make-Up Pick" : "✅ Draft Pick",
     color: isSkippedMakeUp ? 0x8B5CF6 : 0x10B981,
@@ -1071,7 +1073,10 @@ function sendManualPickDiscordPing(group, user, pokemonName, round, pickIndex, i
     pokemonName,
     group,
     round,
-    sourceLabel: isSkippedMakeUp ? "Skipped Turn Make-Up" : "Manual Pick"
+    sourceLabel: isSkippedMakeUp ? "Skipped Turn Make-Up" : "Manual Pick",
+    contentText: isSkippedMakeUp
+      ? `🔄 ${mention} picked **${pokemonName}** for his skipped turn`
+      : `✅ ${mention} picked **${pokemonName}**`
   });
   postDiscordWebhook(group.id, payload, key);
 }
@@ -1079,6 +1084,7 @@ function sendManualPickDiscordPing(group, user, pokemonName, round, pickIndex, i
 function sendQueuePickDiscordPing(group, user, pokemonName, round, pickIndex, isSkippedMakeUp) {
   if (!group || !user || !pokemonName) return;
   const key = `pick_${group.id}_${round}_${pickIndex}_${user.id}_${pokemonName.toLowerCase()}`;
+  const mention = formatDiscordMention(user);
   const payload = _buildPickEmbed({
     title: isSkippedMakeUp ? "🔄 Skipped Turn Make-Up Pick (Queue)" : "🤖 Auto-Draft Pick (Queue)",
     color: isSkippedMakeUp ? 0x8B5CF6 : 0x06B6D4,
@@ -1086,7 +1092,10 @@ function sendQueuePickDiscordPing(group, user, pokemonName, round, pickIndex, is
     pokemonName,
     group,
     round,
-    sourceLabel: isSkippedMakeUp ? "Queue Make-Up" : "Queue Auto-Draft"
+    sourceLabel: isSkippedMakeUp ? "Queue Make-Up" : "Queue Auto-Draft",
+    contentText: isSkippedMakeUp
+      ? `🔄 ${mention} picked **${pokemonName}** for his skipped turn (queue)`
+      : `🤖 ${mention} picked **${pokemonName}** by queue`
   });
   postDiscordWebhook(group.id, payload, key);
 }
@@ -1096,6 +1105,7 @@ function sendSkipDiscordPing(group, user, round, pickIndex, totalMissed = 1) {
   const key = `skip_${group.id}_${pickIndex}_${user.id}`;
   const mention = formatDiscordMention(user);
   postDiscordWebhook(group.id, {
+    content: `⏭️ ${mention} was skipped (${totalMissed} skipped turn${totalMissed > 1 ? "s" : ""} owed)`,
     embeds: [{
       title: "⏭️ Turn Skipped",
       color: 0xEF4444,
@@ -1113,6 +1123,7 @@ function sendSkipDiscordPing(group, user, round, pickIndex, totalMissed = 1) {
 function sendMakeUpPickDiscordPing(group, user, pokemonName, round, rosterCount, remainingMissed, byAdmin = false) {
   if (!group || !user || !pokemonName) return;
   const key = `makeup_${group.id}_${user.id}_${rosterCount}_${pokemonName.toLowerCase()}`;
+  const mention = formatDiscordMention(user);
   const statusTxt = remainingMissed > 0
     ? `**${remainingMissed}** skipped turn${remainingMissed > 1 ? "s" : ""} remaining`
     : "All skipped turns cleared ✅";
@@ -1124,7 +1135,10 @@ function sendMakeUpPickDiscordPing(group, user, pokemonName, round, rosterCount,
     group,
     round,
     sourceLabel: byAdmin ? "Admin Make-Up" : "Catch-Up Pick",
-    extraNote: statusTxt
+    extraNote: statusTxt,
+    contentText: byAdmin
+      ? `🔄 ${mention} was assigned **${pokemonName}** (Admin) for his skipped turn`
+      : `🔄 ${mention} picked **${pokemonName}** for his skipped turn`
   });
   postDiscordWebhook(group.id, payload, key);
 }
@@ -1166,7 +1180,9 @@ function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
     return `\`#${String(pos).padStart(2, "0")}\` ${formatDiscordMention(u)} — ${monText}`;
   });
   const dirLabel = isForward ? `1 → ${n}` : `${n} → 1`;
+  const allMentions = orderedIndices.map(idx => formatDiscordMention(getUser(order[idx]))).join(" ");
   postDiscordWebhook(group.id, {
+    content: `🏆 **Round ${prevRound} Complete!** (${dirLabel})\n${allMentions}`,
     embeds: [{
       title: `🏆 Round ${prevRound} Complete! (${dirLabel})`,
       description: lines.join("\n"),
