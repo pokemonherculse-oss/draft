@@ -8,20 +8,20 @@ import {
   SESSION_KEY,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=18";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=18";
+} from "./config.js?v=19";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=19";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=18";
+} from "./state.js?v=19";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=18";
+} from "./ui.js?v=19";
 
 let currentUser = null;
 let currentTab = "";
