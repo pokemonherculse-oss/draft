@@ -8,20 +8,20 @@ import {
   SESSION_KEY,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=27";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=27";
+} from "./config.js?v=28";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=28";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=27";
+} from "./state.js?v=28";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=27";
+} from "./ui.js?v=28";
 
 let currentUser = null;
 let currentTab = "";
@@ -1054,7 +1054,6 @@ function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
   }, `round_${group.id}_${prevRound}`);
 }
 
-const _sentPingKeys = new Set();
 function sendDiscordTurnPing(group) {
   if (!group || !group.draftStarted || group.draftComplete || group.draftPaused) return;
   const webhookUrl = getPoolWebhookUrl(group.id);
