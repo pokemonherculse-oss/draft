@@ -290,15 +290,21 @@ async function skipTurn(gid) {
     const cm = getMeta(curTurn.playerId);
     cm.missedPicks = (cm.missedPicks || 0) + 1;
     cm.skipCount = (cm.skipCount || 0) + 1;
+    const cu = getUser(curTurn.playerId);
+    postDiscordWebhook(g.id, `${formatDiscordMention(cu)} skipped`);
   }
+  const prevRound = curTurn ? curTurn.round : null;
   const nxt = findNextEligible(g, g.pickIndex + 1);
   if (nxt === -1) {
     g.draftComplete = true;
     g.deadline = null;
     g.pickIndex = -1;
+    announceRoundSummaryIfDone(g, prevRound, null, true);
   } else {
+    const nextTurn = getSnakeTurn(g.draftOrder, nxt);
+    announceRoundSummaryIfDone(g, prevRound, nextTurn ? nextTurn.round : null, false);
     g.pickIndex = nxt;
-    g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+    g.deadline = Date.now() + pickDurationMs(nextTurn.playerId);
     processAutoDraftQueue(g);
     if (!g.draftComplete) sendDiscordTurnPing(g);
   }
@@ -483,9 +489,18 @@ function submitPick() {
   if (m.roster.length >= MAX_PICK_MONS) return toast("Max 10 drafted Pokémon reached.");
   if (m.pointsSpent + mon.points > BUDGET) return toast("Not enough budget left.");
   if (getDraftedInPool(g.id).has(mon.name.toLowerCase())) return toast(`${mon.name} already drafted.`);
+  const curTurn = getSnakeTurn(g.draftOrder, g.pickIndex);
+  const prevRound = curTurn ? curTurn.round : null;
+  const wasMissedPick = (m.missedPicks || 0) > 0;
   m.roster.push({ ...mon });
   m.pointsSpent += mon.points;
   pruneTakenFromPoolQueues(g.id, mon.name.toLowerCase());
+  recordRoundPick(g, prevRound, currentUser.id, mon.name, wasMissedPick);
+  if (wasMissedPick) {
+    postDiscordWebhook(g.id, `${formatDiscordMention(currentUser)} picked ${mon.name} for his missing turn`);
+  } else {
+    postDiscordWebhook(g.id, `${formatDiscordMention(currentUser)} picked ${mon.name}`);
+  }
   if ((m.missedPicks || 0) > 0 && m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET) {
     m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
     toast(`Picked ${mon.name}! (${m.missedPicks + 1} pick(s) remaining on your turn)`);
@@ -496,9 +511,12 @@ function submitPick() {
       g.draftComplete = true;
       g.deadline = null;
       g.pickIndex = -1;
+      announceRoundSummaryIfDone(g, prevRound, null, true);
     } else {
+      const nextTurn = getSnakeTurn(g.draftOrder, nxt);
+      announceRoundSummaryIfDone(g, prevRound, nextTurn ? nextTurn.round : null, false);
       g.pickIndex = nxt;
-      g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+      g.deadline = Date.now() + pickDurationMs(nextTurn.playerId);
       processAutoDraftQueue(g);
       if (!g.draftComplete) sendDiscordTurnPing(g);
     }
@@ -851,6 +869,51 @@ function getPoolWebhookUrl(groupId) {
 }
 
 const _sentPingKeys = new Set();
+
+function formatDiscordMention(u) {
+  if (!u) return "@Player";
+  if (u.discordUid) return `<@${String(u.discordUid).replace(/[^0-9]/g, "")}>`;
+  if (u.discordUsername) return `@${u.discordUsername}`;
+  return `@${u.username}`;
+}
+
+function postDiscordWebhook(groupId, content) {
+  const webhookUrl = getPoolWebhookUrl(groupId);
+  if (!webhookUrl || !content) return;
+  fetch(webhookUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      content,
+      allowed_mentions: { parse: ["users"] }
+    })
+  }).catch(err => console.warn("Discord webhook ping failed:", err));
+}
+
+function recordRoundPick(group, round, playerId, pokemonName, isMissed) {
+  if (!group || !round) return;
+  if (!group.roundPicks || typeof group.roundPicks !== "object") group.roundPicks = {};
+  if (!Array.isArray(group.roundPicks[round])) group.roundPicks[round] = [];
+  group.roundPicks[round].push({ playerId, pokemon: pokemonName, isMissed: !!isMissed });
+}
+
+function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
+  if (!group || !prevRound) return;
+  const roundEnded = draftDone || (nextRound && nextRound > prevRound);
+  if (!roundEnded) return;
+  if (!Array.isArray(group.announcedRounds)) group.announcedRounds = [];
+  if (group.announcedRounds.includes(prevRound)) return;
+  const picks = (group.roundPicks && Array.isArray(group.roundPicks[prevRound])) ? group.roundPicks[prevRound] : [];
+  if (picks.length === 0) return;
+  group.announcedRounds.push(prevRound);
+  const lines = picks.map(p => {
+    const u = getUser(p.playerId);
+    return `${formatDiscordMention(u)} - ${p.pokemon}`;
+  });
+  const msg = `**Round ${prevRound} Complete!**\n${lines.join("\n")}`;
+  postDiscordWebhook(group.id, msg);
+}
+
 function sendDiscordTurnPing(group) {
   if (!group || !group.draftStarted || group.draftComplete || group.draftPaused) return;
   const webhookUrl = getPoolWebhookUrl(group.id);
@@ -1301,12 +1364,19 @@ function processAutoDraftQueue(g) {
     }
     if (!chosenMon) break;
     // Draft the chosen mon and remove only that mon from the pool's queues (remaining stay!)
+    const wasMissedPick = (m.missedPicks || 0) > 0;
     m.roster.push({ ...chosenMon });
     m.pointsSpent += chosenMon.points;
     m.queue.splice(chosenIdx, 1);
     pruneTakenFromPoolQueues(g.id, chosenMon.name.toLowerCase());
     draftedAny = true;
     const u = getUser(pid);
+    recordRoundPick(g, turn.round, pid, chosenMon.name, wasMissedPick);
+    if (wasMissedPick) {
+      postDiscordWebhook(g.id, `${formatDiscordMention(u)} picked ${chosenMon.name} for his missing turn`);
+    } else {
+      postDiscordWebhook(g.id, `${formatDiscordMention(u)} picked ${chosenMon.name}`);
+    }
     toast(`Auto-drafted ${chosenMon.name} (${chosenMon.points} pts) for ${u ? u.username : "Player"} from queue!`);
     // If player owes missed make-up picks, stay on their turn
     if ((m.missedPicks || 0) > 0 && m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET) {
@@ -1318,10 +1388,13 @@ function processAutoDraftQueue(g) {
         g.draftComplete = true;
         g.deadline = null;
         g.pickIndex = -1;
+        announceRoundSummaryIfDone(g, turn.round, null, true);
         break;
       } else {
+        const nextTurn = getSnakeTurn(g.draftOrder, nxt);
+        announceRoundSummaryIfDone(g, turn.round, nextTurn ? nextTurn.round : null, false);
         g.pickIndex = nxt;
-        g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+        g.deadline = Date.now() + pickDurationMs(nextTurn.playerId);
       }
     }
   }
