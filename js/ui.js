@@ -1,6 +1,35 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, ROSTER_SLOTS } from "./config.js?v=29";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=29";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=29";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, ROSTER_SLOTS } from "./config.js?v=31";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=31";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool } from "./state.js?v=31";
+
+
+function getSkippedPlayersList(poolId = null) {
+  return getPlayers()
+    .map(u => ({ user: u, meta: getMeta(u.id) }))
+    .filter(x => (x.meta.missedPicks || 0) > 0 && (!poolId || x.meta.draftGroupId === poolId));
+}
+
+function renderSkippedPlayersBanner(poolId, isAdmin = false) {
+  const list = getSkippedPlayersList(poolId);
+  if (list.length === 0) return "";
+  return `<div style="margin-bottom:14px;padding:12px 14px;border-radius:10px;background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.35);">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+      <strong style="color:#fca5a5;font-size:0.9rem;">⏭️ Skipped Players (${list.length}) — Pending Make-Up Picks</strong>
+      <span style="font-size:0.76rem;color:var(--text-dim);">Removed automatically once they claim all skipped turns</span>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      ${list.map(({ user, meta }) => {
+        const g = state.draftGroups.find(x => x.id === meta.draftGroupId);
+        const poolTag = !poolId && g ? ` • ${g.name}` : "";
+        return `<div style="display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid rgba(139,92,246,0.4);font-size:0.84rem;">
+          <span><strong>${user.username}</strong>${poolTag}</span>
+          <span class="badge b-purple">${meta.missedPicks} skipped</span>
+          ${isAdmin ? `<button class="btn btn-success btn-sm" style="padding:3px 8px;font-size:0.74rem;" onclick="adminSelectForManualPick('${user.id}')">Give Mon</button>` : ""}
+        </div>`;
+      }).join("")}
+    </div>
+  </div>`;
+}
 
 export function viewAdmin(el) {
   const ps = getPlayers(), full = ps.length === MAX_PLAYERS;
@@ -70,6 +99,26 @@ export function viewAdmin(el) {
       </div>
     </div>
 
+    ${(() => {
+      const _allSkipped = getSkippedPlayersList(null);
+      return `<div class="card" style="border-color:${_allSkipped.length ? 'rgba(239,68,68,0.45)' : 'rgba(148,163,184,0.2)'};">
+        <div class="card-header">
+          <div>
+            <h2>⏭️ Skipped Players List</h2>
+            <div class="card-sub">Players who missed a turn appear here automatically and are removed once they take (or Admin gives) their skipped Pokémon.</div>
+          </div>
+          <span class="badge ${_allSkipped.length ? 'b-amber' : 'b-green'}">${_allSkipped.length ? _allSkipped.length + ' Pending' : 'All Clear'}</span>
+        </div>
+        ${_allSkipped.length ? `<div class="table-wrap"><table>
+          <thead><tr><th>Player</th><th>Pool</th><th>Skipped Turns Owed</th><th>Roster</th><th>Budget Left</th><th>Action</th></tr></thead>
+          <tbody>${_allSkipped.map(({ user, meta }) => {
+            const g = state.draftGroups.find(x => x.id === meta.draftGroupId);
+            return `<tr><td><strong>${user.username}</strong></td><td>${g ? g.name : '-'}</td><td><span class="badge b-purple">${meta.missedPicks} skipped turn${meta.missedPicks > 1 ? 's' : ''}</span></td><td class="mono">${meta.roster.length}/10</td><td class="mono">${BUDGET - meta.pointsSpent} pts</td><td><button class="btn btn-success btn-sm" onclick="adminSelectForManualPick('${user.id}')">Give Mon</button></td></tr>`;
+          }).join("")}</tbody>
+        </table></div>` : `<div class="card-sub">No skipped players right now.</div>`}
+      </div>`;
+    })()}
+
     <div class="card">
       <div class="card-header">
         <div>
@@ -137,10 +186,11 @@ export function viewDraftBoards(el, currentUser) {
     const turnUser = turn ? getUser(turn.playerId) : null;
     return `<div class="card">
       <div class="card-header"><h2>${g.name} (${validOrder.length})</h2><span class="badge b-blue">Snake Order</span></div>
+      ${renderSkippedPlayersBanner(g.id, false)}
       ${turn && turnUser?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • On the clock</div><div style="font-size:1.2rem;font-weight:800;">${turnUser.username}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:""}
       <div class="table-wrap"><table><thead><tr><th>#</th><th>Player</th><th>Pts</th><th>Drafted</th>${isAdmin?'<th>Remove</th>':''}</tr></thead><tbody>${validOrder.map((pid,i)=>{
         const u = getUser(pid), m = getMeta(pid), act = turn && turn.playerId === pid;
-        return `<tr class="${act?'row-active':''}"><td><strong>${i+1}</strong></td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${pid}')">${u.username}</button> ${act?'<span class="badge b-amber"><span class="live-dot"></span> TURN</span>':''}</td><td class="mono">${m.pointsSpent}/100</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;">${m.roster.map(r=>`<span class="mon-pill" title="${r.name}">${isAdmin ? `${r.name} ` : spriteImg(r.name,"sprite-sm")}${r.points}p</span>`).join("")||'-'}</div></td>${isAdmin?`<td style="display:flex;gap:6px;"><button class="btn btn-sm" onclick="adminPingUser('${pid}')">Ping</button><button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${pid}')">Remove</button></td>`:''}</tr>`;
+        return `<tr class="${act?'row-active':''}"><td><strong>${i+1}</strong></td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${pid}')">${u.username}</button> ${act?'<span class="badge b-amber"><span class="live-dot"></span> TURN</span>':''}${(m.missedPicks||0)>0?` <span class="badge b-purple">${m.missedPicks} skipped</span>`:''}</td><td class="mono">${m.pointsSpent}/100</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;">${m.roster.map(r=>`<span class="mon-pill" title="${r.name}">${isAdmin ? `${r.name} ` : spriteImg(r.name,"sprite-sm")}${r.points}p</span>`).join("")||'-'}</div></td>${isAdmin?`<td style="display:flex;gap:6px;"><button class="btn btn-sm" onclick="adminPingUser('${pid}')">Ping</button><button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${pid}')">Remove</button></td>`:''}</tr>`;
       }).join("") || `<tr><td colspan="${isAdmin?5:4}" style="text-align:center;color:var(--text-dim);padding:20px;">No players in this draft pool yet.</td></tr>`}</tbody></table></div>
     </div>`;
   }).join("")}</div>`;
@@ -222,7 +272,7 @@ export function viewPlayerDraft(el, currentUser) {
       <div class="kpi"><div class="kpi-label">Drafted</div><div class="kpi-val">${m.roster.length} <span style="font-size:1rem;color:var(--text-dim);">/ 10</span></div><div class="kpi-bar"><span style="width:${m.roster.length*10}%;"></span></div></div>
       <div class="kpi"><div class="kpi-label">Budget Left</div><div class="kpi-val">${BUDGET-m.pointsSpent} <span style="font-size:1rem;color:var(--text-dim);">pts</span></div><div class="kpi-bar"><span style="width:${BUDGET-m.pointsSpent}%;"></span></div></div>
     </div>
-    ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • ${m.roster.length===0?'1st pick: 6 hrs':'Later picks: 2 hrs'}</div><div style="font-size:1.25rem;font-weight:800;">${isMine?'⚡ IT IS YOUR TURN TO DRAFT':getUser(turn.playerId).username+' is picking...'}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:`<div class="card"><div class="card-sub">${g.draftComplete?'Draft complete! Check your 12-slot roster.':'Waiting for Admin to start the draft.'}</div></div>`}
+    ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • ${m.roster.length===0?'1st pick: 6 hrs':'Later picks: 2 hrs'}</div><div style="font-size:1.25rem;font-weight:800;">${isMine?'⚡ IT IS YOUR TURN TO DRAFT':(getUser(turn.playerId)?.username || 'Player')+' is picking...'}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:`<div class="card"><div class="card-sub">${g.draftComplete?'Draft complete! Check your 12-slot roster.':'Waiting for Admin to start the draft.'}</div></div>`}
 
     ${isMine?`<div class="card"><div class="card-header"><h2>Make Your Draft Pick</h2><span class="badge b-green"><span class="live-dot" style="background:#34d399;box-shadow:0 0 8px #34d399;"></span> YOUR TURN</span></div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="pickName" list="monList" placeholder="Type Pokémon name..." oninput="previewPick()" /><datalist id="monList">${(() => { const _taken = getDraftedInPool(g.id); return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p=>`<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join(""); })()}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="pickPass" type="password" placeholder="Enter your password" /></div></div><div id="pickPreview"></div><button class="btn btn-success" style="margin-top:14px;" onclick="submitPick()">Confirm Selection</button></div>`:""}
 
@@ -235,6 +285,7 @@ export function viewPlayerDraft(el, currentUser) {
       const _opts = POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p => `<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join("");
       return `<div class="card" style="border:1px solid rgba(139,92,246,0.45);"><div class="card-header"><h2>Catch-Up Missed Turn Pick</h2><span class="badge b-purple">${_owed} missed pick${_owed>1?"s":""} available (pick anytime)</span></div><div class="card-sub" style="margin-bottom:12px;">You missed ${_owed} turn${_owed>1?"s":""}. Pick your Pokémon right now without waiting for your next turn.</div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="missedPickName" list="missedMonList" placeholder="Type Pokémon name..." oninput="previewMissedPick()" /><datalist id="missedMonList">${_opts}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="missedPickPass" type="password" placeholder="Enter your password" /></div></div><div id="missedPickPreview"></div><button class="btn btn-purple" style="margin-top:14px;" onclick="submitMissedPick()">Claim Missed Pick</button></div>`;
     })()}
+    ${renderSkippedPlayersBanner(g.id, false)}
     <div class="card queue-card">
       <div class="card-header">
         <div>

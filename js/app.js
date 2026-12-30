@@ -5,23 +5,25 @@ import {
   MAX_PICK_MONS,
   ROSTER_SLOTS,
   ADMIN_EMAIL,
+  STORAGE_KEY,
   SESSION_KEY,
+  LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=29";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=29";
+} from "./config.js?v=31";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=31";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=29";
+} from "./state.js?v=31";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=29";
+} from "./ui.js?v=31";
 
 let currentUser = null;
 let currentTab = "";
@@ -292,7 +294,7 @@ async function skipTurn(gid) {
     cm.tookCurrentTurnPick = false;
     cm.skipCount = (cm.skipCount || 0) + 1;
     const cu = getUser(curTurn.playerId);
-    sendSkipDiscordPing(g, cu, curTurn.round, g.pickIndex);
+    sendSkipDiscordPing(g, cu, curTurn.round, g.pickIndex, cm.missedPicks);
   }
   const prevRound = curTurn ? curTurn.round : null;
   const nxt = findNextEligible(g, g.pickIndex + 1);
@@ -565,7 +567,7 @@ function submitMissedPick() {
     m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
     pruneTakenFromPoolQueues(g.id, mon.name.toLowerCase());
     recordRoundPick(g, curRound, activeUser.id, mon.name, true);
-    sendManualPickDiscordPing(g, activeUser, mon.name, curRound, `missed_${Date.now()}`, true);
+    sendMakeUpPickDiscordPing(g, activeUser, mon.name, curRound, m.roster.length, m.missedPicks, false);
 
     saveState(toast);
     toast(`Claimed ${mon.name} (${mon.points} pts) for your missed turn! (${m.missedPicks} missed pick(s) left)`);
@@ -602,18 +604,20 @@ async function adminAddManualPokemon() {
   const curRound = curTurn ? curTurn.round : Math.max(1, m.roster.length);
   recordRoundPick(g, curRound, u.id, mon.name, usedMissed);
 
-  const mention = formatDiscordMention(u);
-  const key = `admin_manual_${g.id}_${u.id}_${mon.name.toLowerCase()}_${Date.now()}`;
-  postDiscordWebhook(g.id, {
-    embeds: [{
-      title: usedMissed ? "🔄 Skipped Turn Make-Up Pick (Admin)" : "🛠️ Admin Manual Pick",
-      description: usedMissed
-        ? `${mention} was assigned **${mon.name}** (${mon.points} pts) for his skipped turn`
-        : `${mention} was manually assigned **${mon.name}** (${mon.points} pts)`,
-      color: usedMissed ? 0x8B5CF6 : 0x3B82F6,
-      footer: { text: `${g.name} • Round ${curRound}` }
-    }]
-  }, key);
+  if (usedMissed) {
+    sendMakeUpPickDiscordPing(g, u, mon.name, curRound, m.roster.length, m.missedPicks, true);
+  } else {
+    const key = `admin_manual_${g.id}_${u.id}_${m.roster.length}_${mon.name.toLowerCase()}`;
+    postDiscordWebhook(g.id, _buildPickEmbed({
+      title: "🛠️ Admin Manual Pick",
+      color: 0x3B82F6,
+      user: u,
+      pokemonName: mon.name,
+      group: g,
+      round: curRound,
+      sourceLabel: "Admin Assigned"
+    }), key);
+  }
 
   await saveState(toast);
   toast(`Added ${mon.name} (${mon.points} pts) to ${u.username}!`);
@@ -1025,66 +1029,104 @@ function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null) {
   return next;
 }
 
+function _monSpriteUrl(pokemonName) {
+  if (!pokemonName) return null;
+  return `https://play.pokemonshowdown.com/sprites/dex/${toShowdownSlug(pokemonName)}.png`;
+}
+
+function _buildPickEmbed({ title, color, user, pokemonName, group, round, sourceLabel, extraNote = "" }) {
+  const mention = formatDiscordMention(user);
+  const m = user ? getMeta(user.id) : null;
+  const mon = POKEMON_MAP[String(pokemonName || "").toLowerCase()];
+  const ptsText = mon ? `${mon.points} pts` : "-";
+  const budgetLeft = m ? `${BUDGET - m.pointsSpent} / ${BUDGET} pts` : "-";
+  const rosterTxt = m ? `${m.roster.length} / ${MAX_PICK_MONS}` : "-";
+  const spriteUrl = _monSpriteUrl(pokemonName);
+  const embed = {
+    title,
+    description: extraNote ? `${mention} — ${extraNote}` : undefined,
+    color,
+    fields: [
+      { name: "Player", value: mention, inline: true },
+      { name: "Pokémon", value: `**${pokemonName}**`, inline: true },
+      { name: "Cost", value: ptsText, inline: true },
+      { name: "Budget Left", value: budgetLeft, inline: true },
+      { name: "Roster", value: rosterTxt, inline: true },
+      { name: "Type", value: sourceLabel, inline: true }
+    ],
+    footer: { text: `${group.name}${round ? ` • Round ${round}` : ""}` },
+    timestamp: new Date().toISOString()
+  };
+  if (spriteUrl) embed.thumbnail = { url: spriteUrl };
+  return { embeds: [embed] };
+}
+
 function sendManualPickDiscordPing(group, user, pokemonName, round, pickIndex, isSkippedMakeUp) {
   if (!group || !user || !pokemonName) return;
   const key = `pick_${group.id}_${round}_${pickIndex}_${user.id}_${pokemonName.toLowerCase()}`;
-  const mention = formatDiscordMention(user);
-  const payload = isSkippedMakeUp
-    ? {
-        embeds: [{
-          title: "🔄 Skipped Turn Make-Up Pick",
-          description: `${mention} picked **${pokemonName}** for his skipped turn`,
-          color: 0x8B5CF6,
-          footer: { text: `${group.name} • Round ${round}` }
-        }]
-      }
-    : {
-        embeds: [{
-          title: "✅ Draft Pick",
-          description: `${mention} picked **${pokemonName}**`,
-          color: 0x10B981,
-          footer: { text: `${group.name} • Round ${round}` }
-        }]
-      };
+  const payload = _buildPickEmbed({
+    title: isSkippedMakeUp ? "🔄 Skipped Turn Make-Up Pick" : "✅ Draft Pick",
+    color: isSkippedMakeUp ? 0x8B5CF6 : 0x10B981,
+    user,
+    pokemonName,
+    group,
+    round,
+    sourceLabel: isSkippedMakeUp ? "Skipped Turn Make-Up" : "Manual Pick"
+  });
   postDiscordWebhook(group.id, payload, key);
 }
 
 function sendQueuePickDiscordPing(group, user, pokemonName, round, pickIndex, isSkippedMakeUp) {
   if (!group || !user || !pokemonName) return;
   const key = `pick_${group.id}_${round}_${pickIndex}_${user.id}_${pokemonName.toLowerCase()}`;
-  const mention = formatDiscordMention(user);
-  const payload = isSkippedMakeUp
-    ? {
-        embeds: [{
-          title: "🔄 Skipped Turn Make-Up Pick (Queue)",
-          description: `${mention} picked **${pokemonName}** for his skipped turn`,
-          color: 0x8B5CF6,
-          footer: { text: `${group.name} • Round ${round}` }
-        }]
-      }
-    : {
-        embeds: [{
-          title: "🤖 Auto-Draft Pick (Queue)",
-          description: `${mention} picked **${pokemonName}** by queue`,
-          color: 0x06B6D4,
-          footer: { text: `${group.name} • Round ${round}` }
-        }]
-      };
+  const payload = _buildPickEmbed({
+    title: isSkippedMakeUp ? "🔄 Skipped Turn Make-Up Pick (Queue)" : "🤖 Auto-Draft Pick (Queue)",
+    color: isSkippedMakeUp ? 0x8B5CF6 : 0x06B6D4,
+    user,
+    pokemonName,
+    group,
+    round,
+    sourceLabel: isSkippedMakeUp ? "Queue Make-Up" : "Queue Auto-Draft"
+  });
   postDiscordWebhook(group.id, payload, key);
 }
 
-function sendSkipDiscordPing(group, user, round, pickIndex) {
+function sendSkipDiscordPing(group, user, round, pickIndex, totalMissed = 1) {
   if (!group || !user) return;
   const key = `skip_${group.id}_${pickIndex}_${user.id}`;
   const mention = formatDiscordMention(user);
   postDiscordWebhook(group.id, {
     embeds: [{
       title: "⏭️ Turn Skipped",
-      description: `${mention} was skipped.`,
       color: 0xEF4444,
-      footer: { text: `${group.name}${round ? ` • Round ${round}` : ""}` }
+      fields: [
+        { name: "Player", value: mention, inline: true },
+        { name: "Skipped Turns Owed", value: `**${totalMissed}**`, inline: true },
+        { name: "Catch-Up", value: "Can pick anytime via Catch-Up card", inline: false }
+      ],
+      footer: { text: `${group.name}${round ? ` • Round ${round}` : ""}` },
+      timestamp: new Date().toISOString()
     }]
   }, key);
+}
+
+function sendMakeUpPickDiscordPing(group, user, pokemonName, round, rosterCount, remainingMissed, byAdmin = false) {
+  if (!group || !user || !pokemonName) return;
+  const key = `makeup_${group.id}_${user.id}_${rosterCount}_${pokemonName.toLowerCase()}`;
+  const statusTxt = remainingMissed > 0
+    ? `**${remainingMissed}** skipped turn${remainingMissed > 1 ? "s" : ""} remaining`
+    : "All skipped turns cleared ✅";
+  const payload = _buildPickEmbed({
+    title: byAdmin ? "🔄 Make-Up Pick (Admin)" : "🔄 Make-Up Pick",
+    color: 0x8B5CF6,
+    user,
+    pokemonName,
+    group,
+    round,
+    sourceLabel: byAdmin ? "Admin Make-Up" : "Catch-Up Pick",
+    extraNote: statusTxt
+  });
+  postDiscordWebhook(group.id, payload, key);
 }
 
 function recordRoundPick(group, round, playerId, pokemonName, isMissed) {
@@ -1118,10 +1160,10 @@ function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
     const pos = idx + 1;
     const playerPicks = picks.filter(p => p.playerId === pid);
     if (playerPicks.length === 0) {
-      return `**${pos}.** ${formatDiscordMention(u)} — *Skipped*`;
+      return `\`#${String(pos).padStart(2, "0")}\` ${formatDiscordMention(u)} — *Skipped*`;
     }
-    const monText = playerPicks.map(p => p.isMissed ? `**${p.pokemon}** *(skipped turn)*` : `**${p.pokemon}**`).join(", ");
-    return `**${pos}.** ${formatDiscordMention(u)} — ${monText}`;
+    const monText = playerPicks.map(p => p.isMissed ? `**${p.pokemon}** *(make-up)*` : `**${p.pokemon}**`).join(", ");
+    return `\`#${String(pos).padStart(2, "0")}\` ${formatDiscordMention(u)} — ${monText}`;
   });
   const dirLabel = isForward ? `1 → ${n}` : `${n} → 1`;
   postDiscordWebhook(group.id, {
@@ -1129,7 +1171,8 @@ function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
       title: `🏆 Round ${prevRound} Complete! (${dirLabel})`,
       description: lines.join("\n"),
       color: 0x6366F1,
-      footer: { text: `${group.name} • Round ${prevRound} Summary` }
+      footer: { text: `${group.name} • Round ${prevRound} Summary` },
+      timestamp: new Date().toISOString()
     }]
   }, `round_${group.id}_${prevRound}`);
 }
@@ -1159,12 +1202,19 @@ function sendDiscordTurnPing(group) {
   const mins = Math.max(1, Math.round((group.deadline - Date.now()) / 60000));
   const hrsText = mins >= 60 ? `${(mins / 60).toFixed(1).replace(/\.0$/, "")} hr(s)` : `${mins} min`;
   postDiscordWebhook(group.id, {
-    content: mention,
+    content: `⏰ ${mention} — **Your Turn to Pick!**`,
     embeds: [{
-      title: "⏰ Your Turn to Pick!",
-      description: `It's your turn, ${mention}!\nTime left: **${hrsText}**`,
+      title: `⏰ On The Clock — ${group.name}`,
       color: 0xF59E0B,
-      footer: { text: `${group.name} • Round ${turn.round}` }
+      fields: [
+        { name: "Player", value: mention, inline: true },
+        { name: "Round", value: `Round ${turn.round}`, inline: true },
+        { name: "Time Left", value: `**${hrsText}**`, inline: true },
+        { name: "Budget Left", value: `${BUDGET - m.pointsSpent} / ${BUDGET} pts`, inline: true },
+        { name: "Roster", value: `${m.roster.length} / ${MAX_PICK_MONS}`, inline: true }
+      ],
+      footer: { text: `${group.name} • Round ${turn.round}` },
+      timestamp: new Date().toISOString()
     }]
   }, pingKey);
 }
@@ -1634,4 +1684,19 @@ window.postDiscordWebhook = postDiscordWebhook;
 window.sendManualPickDiscordPing = sendManualPickDiscordPing;
 window.previewMissedPick = previewMissedPick;
 window.submitMissedPick = submitMissedPick;
+
+function adminSelectForManualPick(uid) {
+  const sel = document.getElementById("adminManualPickUser");
+  const chk = document.getElementById("adminManualPickDecrementMissed");
+  const inp = document.getElementById("adminManualPickMon");
+  if (sel) sel.value = uid;
+  if (chk) chk.checked = true;
+  if (inp) {
+    inp.scrollIntoView({ behavior: "smooth", block: "center" });
+    inp.focus();
+  }
+}
+
 window.adminAddManualPokemon = adminAddManualPokemon;
+window.adminSelectForManualPick = adminSelectForManualPick;
+window.sendMakeUpPickDiscordPing = sendMakeUpPickDiscordPing;
