@@ -18,7 +18,7 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=20";
+} from "./config.js?v=21";
 
 export function defaultState() {
   return {
@@ -254,7 +254,14 @@ export function findNextEligible(g, start) {
   return -1;
 }
 
-export const pickDurationMs = (pid) => getMeta(pid).roster.length === 0 ? FIRST_PICK_MS : LATER_PICK_MS;
+export const MIN_PENALTY_MS = 30 * 60 * 1000; // 30 min minimum
+export const pickDurationMs = (pid) => {
+  const m = getMeta(pid);
+  const base = m.roster.length === 0 ? FIRST_PICK_MS : LATER_PICK_MS;
+  const skips = m.skipCount || 0;
+  if (skips <= 0) return base;
+  return Math.max(MIN_PENALTY_MS, Math.round(base / Math.pow(2, skips)));
+};
 
 export function fmtTime(ms) {
   if (ms <= 0) return "00:00:00";

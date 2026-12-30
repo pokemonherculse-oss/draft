@@ -8,20 +8,20 @@ import {
   SESSION_KEY,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=20";
-import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=20";
+} from "./config.js?v=21";
+import { POKEMON_MAP, renderTypes, spriteImg } from "./pokemon.js?v=21";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings
-} from "./state.js?v=20";
+} from "./state.js?v=21";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=20";
+} from "./ui.js?v=21";
 
 let currentUser = null;
 let currentTab = "";
@@ -285,6 +285,12 @@ async function startDraft(gid) {
 async function skipTurn(gid) {
   if (!(await requireAdminPassword("skip this turn"))) return;
   const g = state.draftGroups.find(x => x.id === gid);
+  const curTurn = getSnakeTurn(g.draftOrder, g.pickIndex);
+  if (curTurn && curTurn.playerId) {
+    const cm = getMeta(curTurn.playerId);
+    cm.missedPicks = (cm.missedPicks || 0) + 1;
+    cm.skipCount = (cm.skipCount || 0) + 1;
+  }
   const nxt = findNextEligible(g, g.pickIndex + 1);
   if (nxt === -1) {
     g.draftComplete = true;
@@ -480,16 +486,22 @@ function submitPick() {
   m.roster.push({ ...mon });
   m.pointsSpent += mon.points;
   pruneTakenFromPoolQueues(g.id, mon.name.toLowerCase());
-  const nxt = findNextEligible(g, g.pickIndex + 1);
-  if (nxt === -1) {
-    g.draftComplete = true;
-    g.deadline = null;
-    g.pickIndex = -1;
+  if ((m.missedPicks || 0) > 0 && m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET) {
+    m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
+    toast(`Picked ${mon.name}! (${m.missedPicks + 1} pick(s) remaining on your turn)`);
   } else {
-    g.pickIndex = nxt;
-    g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
-    processAutoDraftQueue(g);
-    if (!g.draftComplete) sendDiscordTurnPing(g);
+    m.missedPicks = 0;
+    const nxt = findNextEligible(g, g.pickIndex + 1);
+    if (nxt === -1) {
+      g.draftComplete = true;
+      g.deadline = null;
+      g.pickIndex = -1;
+    } else {
+      g.pickIndex = nxt;
+      g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+      processAutoDraftQueue(g);
+      if (!g.draftComplete) sendDiscordTurnPing(g);
+    }
   }
   saveState(toast);
   toast(`Drafted ${mon.name} (${mon.points} pts)!`);
@@ -1276,16 +1288,21 @@ function processAutoDraftQueue(g) {
     draftedAny = true;
     const u = getUser(pid);
     toast(`Auto-drafted ${chosenMon.name} (${chosenMon.points} pts) for ${u ? u.username : "Player"} from queue!`);
-    // Advance to the next eligible turn
-    const nxt = findNextEligible(g, g.pickIndex + 1);
-    if (nxt === -1) {
-      g.draftComplete = true;
-      g.deadline = null;
-      g.pickIndex = -1;
-      break;
+    // If player owes missed make-up picks, stay on their turn
+    if ((m.missedPicks || 0) > 0 && m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET) {
+      m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
     } else {
-      g.pickIndex = nxt;
-      g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+      m.missedPicks = 0;
+      const nxt = findNextEligible(g, g.pickIndex + 1);
+      if (nxt === -1) {
+        g.draftComplete = true;
+        g.deadline = null;
+        g.pickIndex = -1;
+        break;
+      } else {
+        g.pickIndex = nxt;
+        g.deadline = Date.now() + pickDurationMs(getSnakeTurn(g.draftOrder, nxt).playerId);
+      }
     }
   }
   return draftedAny;
