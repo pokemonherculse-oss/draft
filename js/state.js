@@ -22,8 +22,8 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=42";
-import { POKEMON_POOL } from "./pokemon.js?v=42";
+} from "./config.js?v=44";
+import { POKEMON_POOL } from "./pokemon.js?v=44";
 
 export function defaultState() {
   return {

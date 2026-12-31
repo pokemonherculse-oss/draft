@@ -12,20 +12,24 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=42";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=42";
+} from "./config.js?v=44";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=44";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
-} from "./state.js?v=42";
+} from "./state.js?v=44";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
-  viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch, viewTrades, setFreeAgentFilter, onFreeAgentSearch, renderFreeAgentRows
-} from "./ui.js?v=42";
+  viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch, viewTrades, setFreeAgentFilter, onFreeAgentSearch, renderFreeAgentRows,
+  setAdminTradeStatusFilter, setAdminTradePoolFilter, onAdminTradeSearch,
+  toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
+  setAdminTradeHistFilter, onAdminTradeHistSearch,
+  getAdminTradeShownCompletedIds, getAdminTradeSelectedIds, clearAdminTradeSelection
+} from "./ui.js?v=44";
 
 let currentUser = null;
 let currentTab = "";
@@ -2628,7 +2632,14 @@ function onTradeTargetChange() {
     previewPlayerTrade();
     return;
   }
+  const myM = getMeta(currentUser.id);
   const tm = getMeta(targetId);
+  if (!myM.draftGroupId || !tm.draftGroupId || myM.draftGroupId !== tm.draftGroupId) {
+    wantSel.innerHTML = `<option value="">— Same-pool players only —</option>`;
+    toast("Cross-pool trades are not allowed. You can only trade within your own draft pool.");
+    previewPlayerTrade();
+    return;
+  }
   const roster = Array.isArray(tm.roster) ? tm.roster : [];
   wantSel.innerHTML = `<option value="">— Choose Pokémon —</option>` + roster.map(r => `<option value="${r.name}">${r.name} (${r.points} pts)</option>`).join("");
   previewPlayerTrade();
@@ -2658,14 +2669,11 @@ function previewPlayerTrade() {
   const thNewSpent = thOldSpent - wantMon.points + giveMon.points;
   const myDiff = giveMon.points - wantMon.points;
   const thDiff = wantMon.points - giveMon.points;
-  const samePool = myM.draftGroupId === thM.draftGroupId;
-  const dupForMe = !samePool && _poolTakenExcluding(myM.draftGroupId, null, null).has(wantMon.name.toLowerCase());
-  const dupForThem = !samePool && _poolTakenExcluding(thM.draftGroupId, null, null).has(giveMon.name.toLowerCase());
-  const valid = myNewSpent <= BUDGET && thNewSpent <= BUDGET && !dupForMe && !dupForThem && myNewSpent >= 0 && thNewSpent >= 0;
+  const samePool = !!(myM.draftGroupId && thM.draftGroupId && myM.draftGroupId === thM.draftGroupId);
+  const valid = samePool && myNewSpent <= BUDGET && thNewSpent <= BUDGET && myNewSpent >= 0 && thNewSpent >= 0;
 
   let noteHtml = "";
-  if (dupForMe) noteHtml = `<div style="color:#fda4af;margin-top:6px;">${wantMon.name} is already owned by someone in your pool!</div>`;
-  else if (dupForThem) noteHtml = `<div style="color:#fda4af;margin-top:6px;">${giveMon.name} is already owned by someone in ${targetUser.username}'s pool!</div>`;
+  if (!samePool) noteHtml = `<div style="color:#fda4af;margin-top:6px;">Cross-pool trades are not allowed. You can only trade within your own draft pool.</div>`;
   else if (myNewSpent > BUDGET) noteHtml = `<div style="color:#fda4af;margin-top:6px;">You don't have enough budget (need ${myNewSpent - BUDGET} more pt(s)).</div>`;
   else if (thNewSpent > BUDGET) noteHtml = `<div style="color:#fda4af;margin-top:6px;">${targetUser.username} doesn't have enough budget (needs ${thNewSpent - BUDGET} more pt(s)).</div>`;
   else if (myDiff === 0) noteHtml = `<div style="color:#6ee7b7;margin-top:6px;">Same-point trade — both budgets stay unchanged.</div>`;
@@ -2728,14 +2736,8 @@ async function submitPlayerTradeRequest() {
       if (!myM.roster.some(r => r.name.toLowerCase() === giveMon.name.toLowerCase())) return { ok: false, error: `${giveMon.name} is not on your roster.` };
       if (!thM.roster.some(r => r.name.toLowerCase() === wantMon.name.toLowerCase())) return { ok: false, error: `${wantMon.name} is not on ${toUser.username}'s roster.` };
 
-      const samePool = myM.draftGroupId === thM.draftGroupId;
-      if (!samePool) {
-        if (_poolTakenExcluding(myM.draftGroupId, null, null).has(wantMon.name.toLowerCase())) {
-          return { ok: false, error: `${wantMon.name} is already owned in your pool.` };
-        }
-        if (_poolTakenExcluding(thM.draftGroupId, null, null).has(giveMon.name.toLowerCase())) {
-          return { ok: false, error: `${giveMon.name} is already owned in ${toUser.username}'s pool.` };
-        }
+      if (!myM.draftGroupId || !thM.draftGroupId || myM.draftGroupId !== thM.draftGroupId) {
+        return { ok: false, error: "Cross-pool trades are not allowed. You can only trade with players in your own draft pool." };
       }
 
       const myNewSpent = (myM.pointsSpent || 0) - giveMon.points + wantMon.points;
@@ -2768,7 +2770,9 @@ async function submitPlayerTradeRequest() {
 
       const fromMention = formatDiscordMention(fromUser);
       const toMention = formatDiscordMention(toUser);
-      const pingPool = thM.draftGroupId || myM.draftGroupId || 1;
+      const pingPool = myM.draftGroupId;
+      const reqPoolObj = st.draftGroups.find(x => x.id === pingPool);
+      const reqPoolName = reqPoolObj ? reqPoolObj.name : (pingPool === 1 ? "Draft Pool A" : "Draft Pool B");
       postDiscordWebhook(pingPool, {
         content: `📩 ${toMention} — ${fromMention} sent you a trade request: **${giveMon.name}** (${giveMon.points}p) ⇄ **${wantMon.name}** (${wantMon.points}p)`,
         embeds: [{
@@ -2779,7 +2783,7 @@ async function submitPlayerTradeRequest() {
             { name: "To", value: `${toMention} gives **${wantMon.name}** (${wantMon.points}p)`, inline: true },
             { name: "Action Needed", value: `${toUser.username} must open **Trades** tab & enter password to Accept/Reject.`, inline: false }
           ],
-          footer: { text: "Pending Confirmation • No trades deducted until accepted" },
+          footer: { text: `${reqPoolName} • Pending Confirmation • No trades deducted until accepted` },
           timestamp: new Date().toISOString()
         }]
       }, `trade_req_${reqId}`);
@@ -2839,14 +2843,8 @@ async function acceptPlayerTrade(reqId) {
       const giveObj = { ...fromM.roster[gIdx] };
       const wantObj = { ...toM.roster[wIdx] };
 
-      const samePool = fromM.draftGroupId === toM.draftGroupId;
-      if (!samePool) {
-        if (_poolTakenExcluding(fromM.draftGroupId, null, null).has(wantObj.name.toLowerCase())) {
-          return { ok: false, error: `${wantObj.name} is already owned in ${req.fromName}'s pool.` };
-        }
-        if (_poolTakenExcluding(toM.draftGroupId, null, null).has(giveObj.name.toLowerCase())) {
-          return { ok: false, error: `${giveObj.name} is already owned in your pool.` };
-        }
+      if (!fromM.draftGroupId || !toM.draftGroupId || fromM.draftGroupId !== toM.draftGroupId) {
+        return { ok: false, error: "Cross-pool trades are not allowed. Both players must be in the same draft pool." };
       }
 
       const fOld = fromM.pointsSpent || 0;
@@ -2864,10 +2862,13 @@ async function acceptPlayerTrade(reqId) {
       toM.pointsSpent = tNew;
       fromM.playerTradesUsed = (fromM.playerTradesUsed || 0) + 1;
       toM.playerTradesUsed = (toM.playerTradesUsed || 0) + 1;
-      const fg = st.draftGroups.find(x => x.id === fromM.draftGroupId);
-      const tg = st.draftGroups.find(x => x.id === toM.draftGroupId);
-      if (fg) { _clearRecentlyDropped(fg, wantObj.name.toLowerCase()); pruneTakenFromPoolQueues(fromM.draftGroupId, wantObj.name.toLowerCase()); }
-      if (tg) { _clearRecentlyDropped(tg, giveObj.name.toLowerCase()); pruneTakenFromPoolQueues(toM.draftGroupId, giveObj.name.toLowerCase()); }
+      const poolObj = st.draftGroups.find(x => x.id === fromM.draftGroupId);
+      if (poolObj) {
+        _clearRecentlyDropped(poolObj, wantObj.name.toLowerCase());
+        _clearRecentlyDropped(poolObj, giveObj.name.toLowerCase());
+        pruneTakenFromPoolQueues(fromM.draftGroupId, wantObj.name.toLowerCase());
+        pruneTakenFromPoolQueues(fromM.draftGroupId, giveObj.name.toLowerCase());
+      }
 
       req.status = "accepted";
       req.resolvedAt = Date.now();
@@ -2923,14 +2924,11 @@ async function acceptPlayerTrade(reqId) {
             { name: fromUser.username, value: `Gave **${giveObj.name}** (${giveObj.points}p)\nGot **${wantObj.name}** (${wantObj.points}p)\nBudget: ${BUDGET - fNew}/100 left (${fmtDelta(fDiff)})\nTrades left: ${MAX_PLAYER_TRADES - fromM.playerTradesUsed}/${MAX_PLAYER_TRADES}`, inline: true },
             { name: toUser.username, value: `Gave **${wantObj.name}** (${wantObj.points}p)\nGot **${giveObj.name}** (${giveObj.points}p)\nBudget: ${BUDGET - tNew}/100 left (${fmtDelta(tDiff)})\nTrades left: ${MAX_PLAYER_TRADES - toM.playerTradesUsed}/${MAX_PLAYER_TRADES}`, inline: true }
           ],
-          footer: { text: samePool ? (fromM.draftGroupId === 1 ? "Draft Pool A" : "Draft Pool B") : "Cross-Pool Trade" },
+          footer: { text: poolObj ? poolObj.name : (fromM.draftGroupId === 1 ? "Draft Pool A" : "Draft Pool B") },
           timestamp: new Date().toISOString()
         }]
       };
-      const pools = samePool ? [fromM.draftGroupId || 1] : [fromM.draftGroupId || 1, toM.draftGroupId || 2];
-      pools.forEach(pid => {
-        postDiscordWebhook(pid, embedPayload, `trade_done_${req.id}_p${pid}`);
-      });
+      postDiscordWebhook(fromM.draftGroupId, embedPayload, `trade_done_${req.id}_p${fromM.draftGroupId}`);
 
       return { ok: true, give: giveObj.name, want: wantObj.name, fromName: fromUser.username };
     }, toast);
@@ -2995,22 +2993,63 @@ async function adminTogglePlayerTradeAccess(uid, grant) {
   renderTabs();
 }
 
-async function adminGrantAllEligibleTrades() {
+async function _adminGrantPlayersBulk(targetIds, requireCompletedOnly, emptyMsg) {
   if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const idSet = new Set(Array.isArray(targetIds) ? targetIds : []);
+  if (!idSet.size) return toast(emptyMsg || "No eligible players selected.");
   const txRes = await runLeagueTransaction((st) => {
     const cache = {};
-    let count = 0;
-    (st.users || []).filter(u => u.role === "player").forEach(u => {
+    const grantedNames = [];
+    (st.users || []).filter(u => u.role === "player" && idSet.has(u.id)).forEach(u => {
       const e = getPlayerTradeEligibility(u.id, cache);
-      if (e.allRulesPassed && !e.adminGranted && !e.tradesFinished) {
-        getMeta(u.id).tradeAccess = true;
-        count++;
-      }
+      if (e.tradesFinished || e.adminGranted) return;
+      if (requireCompletedOnly && !e.allRulesPassed) return;
+      getMeta(u.id).tradeAccess = true;
+      grantedNames.push(u.username);
     });
-    return { ok: true, count };
+    return { ok: true, count: grantedNames.length, names: grantedNames };
   }, toast);
-  if (txRes.ok) toast(txRes.result.count > 0 ? `Granted trade access to ${txRes.result.count} eligible player(s)!` : "All eligible (3/3) players already have access.");
+  if (txRes.ok) {
+    clearAdminTradeSelection();
+    const { count, names } = txRes.result;
+    if (count === 0) {
+      toast(emptyMsg || "All matching eligible players already have access.");
+    } else if (count <= 4) {
+      toast(`Granted trade access to ${names.join(", ")}!`);
+    } else {
+      toast(`Granted trade access to ${count} player(s)!`);
+    }
+  }
   renderTabs();
+}
+
+async function adminGrantAllEligibleTrades() {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const allPlayerIds = getPlayers().map(u => u.id);
+  await _adminGrantPlayersBulk(allPlayerIds, true, "All completed (3/3) players already have access.");
+}
+
+async function adminGrantShownCompletedTrades() {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const ids = getAdminTradeShownCompletedIds();
+  await _adminGrantPlayersBulk(ids, true, "No completed (3/3) ungranted players in the current filter.");
+}
+
+async function adminGrantSelectedTrades() {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const ids = getAdminTradeSelectedIds();
+  if (!ids.length) return toast("Select at least one player first.");
+  const cache = {};
+  const incompleteNames = ids
+    .map(id => ({ u: getUser(id), e: getPlayerTradeEligibility(id, cache) }))
+    .filter(x => x.u && !x.e.allRulesPassed && !x.e.tradesFinished)
+    .map(x => x.u.username);
+  if (incompleteNames.length > 0) {
+    if (!confirm(`Some selected players haven't completed all 3 rules yet (${incompleteNames.join(", ")}). Grant trade access anyway?`)) {
+      return;
+    }
+  }
+  await _adminGrantPlayersBulk(ids, false, "No ungranted selected players to update.");
 }
 
 async function adminRevokeAllTradeAccess() {
@@ -3245,6 +3284,10 @@ Object.assign(window, {
   previewBenchTrade, submitBenchTrade,
   onTradeTargetChange, previewPlayerTrade, submitPlayerTradeRequest,
   acceptPlayerTrade, rejectPlayerTrade, cancelPlayerTrade,
+  setAdminTradeStatusFilter, setAdminTradePoolFilter, onAdminTradeSearch,
+  toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
+  setAdminTradeHistFilter, onAdminTradeHistSearch, clearAdminTradeSelection,
   adminTogglePlayerTradeAccess, adminGrantAllEligibleTrades,
+  adminGrantShownCompletedTrades, adminGrantSelectedTrades,
   adminRevokeAllTradeAccess, adminToggleTradesAutoAllow, adminResetPlayerTrades
 });
