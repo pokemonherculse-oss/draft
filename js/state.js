@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getFirestore, doc, onSnapshot, setDoc, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, onSnapshot, setDoc, updateDoc, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {
   getAuth,
   signInWithEmailAndPassword,
@@ -18,7 +18,8 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=36";
+} from "./config.js?v=39";
+import { POKEMON_POOL } from "./pokemon.js?v=39";
 
 export function defaultState() {
   return {
@@ -45,6 +46,7 @@ export function defaultState() {
 }
 
 export let state = loadLocalState();
+let db = null;
 let leagueDocRef = null;
 let firebaseConnected = false;
 let auth = null;
@@ -85,7 +87,8 @@ export async function saveState(onError, allowEmptyUsers = false) {
     try { await signInAnonymously(auth); } catch (e) {}
   }
   lastLocalSaveTs = Date.now();
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  const serialized = JSON.stringify(state);
+  localStorage.setItem(STORAGE_KEY, serialized);
   if (leagueDocRef) {
     // Safety guard: never wipe Firestore users array accidentally
     if (!allowEmptyUsers && (!Array.isArray(state.users) || state.users.length === 0)) {
@@ -95,7 +98,8 @@ export async function saveState(onError, allowEmptyUsers = false) {
     }
     pendingSaves++;
     try {
-      await setDoc(leagueDocRef, state, { merge: true });
+      const cleanState = JSON.parse(serialized);
+      await setDoc(leagueDocRef, cleanState, { merge: true });
       return true;
     } catch (err) {
       console.error("Firebase save error:", err);
@@ -158,7 +162,7 @@ export function initFirebase(onSync, onAuthRestore) {
   }
   try {
     const app = initializeApp(firebaseConfig);
-    const db = getFirestore(app);
+    db = getFirestore(app);
     auth = getAuth(app);
     leagueDocRef = doc(db, ...LEAGUE_DOC_PATH);
 
@@ -242,13 +246,37 @@ export function getDraftedInPool(gid) {
   return s;
 }
 
+export function getMinAvailableCost(gid, takenSet = null) {
+  const taken = takenSet || getDraftedInPool(gid);
+  let minCost = Infinity;
+  for (let i = 0; i < POKEMON_POOL.length; i++) {
+    const p = POKEMON_POOL[i];
+    if (p.points < minCost && !taken.has(p.name.toLowerCase())) {
+      minCost = p.points;
+      if (minCost <= 1) return 1;
+    }
+  }
+  return minCost;
+}
+
+export function canPlayerDraftMore(gid, pid, cachedMinCost = null) {
+  const m = getMeta(pid);
+  if (!m) return false;
+  if (m.roster.length >= MAX_PICK_MONS) return false;
+  const budgetLeft = BUDGET - (m.pointsSpent || 0);
+  if (budgetLeft <= 0) return false;
+  const minCost = cachedMinCost !== null ? cachedMinCost : getMinAvailableCost(gid);
+  return budgetLeft >= minCost;
+}
+
 export function findNextEligible(g, start) {
   const max = g.draftOrder.length * MAX_PICK_MONS;
+  const minCost = getMinAvailableCost(g.id);
+  if (!Number.isFinite(minCost)) return -1;
   for (let i = start; i < max; i++) {
     const t = getSnakeTurn(g.draftOrder, i);
-    if (t) {
-      const m = getMeta(t.playerId);
-      if (m.roster.length < MAX_PICK_MONS && m.pointsSpent < BUDGET) return i;
+    if (t && canPlayerDraftMore(g.id, t.playerId, minCost)) {
+      return i;
     }
   }
   return -1;
@@ -355,5 +383,127 @@ export async function claimTurnPingLock(groupId, pingKey) {
   } catch (err) {
     console.warn("Turn ping lock transaction aborted/failed:", err);
     return false;
+  }
+}
+
+
+export async function markLastPingKeyInFirestore(groupId, pingKey) {
+  if (!db || !leagueDocRef || !pingKey) return false;
+  if (auth && !auth.currentUser) {
+    try { await signInAnonymously(auth); } catch (e) {}
+  }
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(leagueDocRef);
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (!Array.isArray(data.draftGroups)) return;
+      const groups = data.draftGroups.map(x => ({ ...x }));
+      const idx = groups.findIndex(x => x.id === groupId);
+      if (idx === -1) return;
+      const g = groups[idx];
+      g.lastPingKey = pingKey;
+      const sentKeys = Array.isArray(g.sentWebhookKeys) ? [...g.sentWebhookKeys] : [];
+      if (!sentKeys.includes(pingKey)) {
+        sentKeys.push(pingKey);
+        if (sentKeys.length > 200) sentKeys.shift();
+      }
+      g.sentWebhookKeys = sentKeys;
+      tx.update(leagueDocRef, { draftGroups: groups });
+    });
+    return true;
+  } catch (err) {
+    console.warn("markLastPingKeyInFirestore failed:", err);
+    return false;
+  }
+}
+
+
+export async function savePlayerQueue(uid, queueArray, onError) {
+  if (!uid) return false;
+  const cleanQ = Array.isArray(queueArray) ? queueArray.map(x => String(x || "").trim()).filter(Boolean) : [];
+  getMeta(uid).queue = cleanQ;
+  lastLocalSaveTs = Date.now();
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  if (!leagueDocRef) return true;
+  if (auth && !auth.currentUser) {
+    try { await signInAnonymously(auth); } catch (e) {}
+  }
+  pendingSaves++;
+  try {
+    await updateDoc(leagueDocRef, { [`playersMeta.${uid}.queue`]: cleanQ });
+    return true;
+  } catch (err) {
+    console.warn("Targeted queue updateDoc failed, falling back to setDoc merge:", err);
+    try {
+      await setDoc(leagueDocRef, { playersMeta: { [uid]: { queue: cleanQ } } }, { merge: true });
+      return true;
+    } catch (err2) {
+      console.error("Queue save error:", err2);
+      if (onError) onError("Failed to save queue to Firebase.");
+      return false;
+    }
+  } finally {
+    pendingSaves = Math.max(0, pendingSaves - 1);
+  }
+}
+
+export async function runLeagueTransaction(mutatorFn, onError) {
+  if (!db || !leagueDocRef) {
+    const res = mutatorFn(state);
+    if (!res || !res.ok) {
+      if (res && res.error && onError) onError(res.error);
+      return { ok: false, error: res?.error || "Action aborted." };
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return { ok: true, result: res };
+  }
+  if (auth && !auth.currentUser) {
+    try { await signInAnonymously(auth); } catch (e) {}
+  }
+  const prevState = state;
+  let committedState = null;
+  let mutatorResult = null;
+  pendingSaves++;
+  try {
+    const ok = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(leagueDocRef);
+      const baseData = snap.exists() ? snap.data() : prevState;
+      const working = JSON.parse(JSON.stringify(baseData));
+      state = working;
+      mutatorResult = mutatorFn(working);
+      if (!mutatorResult || !mutatorResult.ok) {
+        return false;
+      }
+      const clean = JSON.parse(JSON.stringify(working));
+      if (!Array.isArray(clean.users) || clean.users.length === 0) {
+        mutatorResult = { ok: false, error: "Save blocked to protect players (user list is empty)." };
+        return false;
+      }
+      tx.update(leagueDocRef, {
+        draftGroups: clean.draftGroups,
+        playersMeta: clean.playersMeta
+      });
+      committedState = clean;
+      return true;
+    });
+    if (ok && committedState) {
+      state = committedState;
+      lastLocalSaveTs = Date.now();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return { ok: true, result: mutatorResult };
+    } else {
+      state = prevState;
+      if (mutatorResult && mutatorResult.error && onError) onError(mutatorResult.error);
+      return { ok: false, error: mutatorResult?.error || null };
+    }
+  } catch (err) {
+    state = prevState;
+    console.error("League transaction error:", err);
+    const code = err?.code ? ` (${err.code})` : "";
+    if (onError) onError(`Firebase sync error${code} — please try again.`);
+    return { ok: false, error: err?.message || "Transaction failed" };
+  } finally {
+    pendingSaves = Math.max(0, pendingSaves - 1);
   }
 }
