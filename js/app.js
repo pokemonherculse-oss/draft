@@ -3,6 +3,8 @@ import {
   TOTAL_WEEKS,
   BUDGET,
   MAX_PICK_MONS,
+  MIN_TRADE_MONS,
+  MAX_PLAYER_TRADES,
   ROSTER_SLOTS,
   ADMIN_EMAIL,
   STORAGE_KEY,
@@ -10,20 +12,20 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=39";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=39";
+} from "./config.js?v=42";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=42";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
-  generateRoundRobin, getGroupStandings, claimTurnPingLock, canPlayerDraftMore, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, runLeagueTransaction
-} from "./state.js?v=39";
+  generateRoundRobin, getGroupStandings, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
+} from "./state.js?v=42";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
-  viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch
-} from "./ui.js?v=39";
+  viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch, viewTrades, setFreeAgentFilter, onFreeAgentSearch, renderFreeAgentRows
+} from "./ui.js?v=42";
 
 let currentUser = null;
 let currentTab = "";
@@ -198,6 +200,7 @@ function renderTabs() {
         { id: "leaderboard", label: "Leaderboards & Groups" },
         { id: "weeks", label: "7-Week Schedule" },
         { id: "playoffs", label: "Playoffs" },
+        { id: "trades", label: "Trades" },
         { id: "pool", label: "Pokémon Pool (365)" }
       ]
     : [
@@ -208,8 +211,12 @@ function renderTabs() {
         { id: "my_matchup", label: "Matchups & Steal" },
         { id: "playoffs", label: "Playoffs" },
         { id: "pool", label: "Pokémon Pool (365)" },
+        ...(!getMeta(currentUser.id).tradesFinished ? [{ id: "trades", label: "Trades" }] : []),
         { id: "discord_pings", label: "Discord Pings" }
       ];
+  if (currentUser.role !== "admin" && currentTab === "trades" && getMeta(currentUser.id).tradesFinished) {
+    currentTab = "player_draft";
+  }
   document.getElementById("navTabs").innerHTML = tabs.map(t =>
     `<button class="nav-tab ${currentTab===t.id?'active':''}" onclick="switchTab('${t.id}')">${t.label}</button>`
   ).join("");
@@ -225,10 +232,15 @@ function renderTabs() {
   if (currentTab === "my_matchup") return viewPlayerMatchup(b, currentUser);
   if (currentTab === "players_picks") return viewPlayersPicks(b);
   if (currentTab === "pool") return viewPool(b, currentUser);
+  if (currentTab === "trades") return viewTrades(b, currentUser);
   if (currentTab === "discord_pings") return viewDiscordPings(b, currentUser);
 }
 
 function switchTab(id) {
+  if (id === "trades" && currentUser && currentUser.role !== "admin" && getMeta(currentUser.id).tradesFinished) {
+    toast("You have finished trading and can't enter the Trade page again.");
+    return;
+  }
   currentTab = id;
   renderTabs();
 }
@@ -1090,17 +1102,27 @@ function _unmarkSentWebhookKey(group, key) {
 }
 
 let _deferredPingBuffer = null;
+let _deferredToastBuffer = null;
 function beginDeferredPings() {
   _deferredPingBuffer = [];
+  _deferredToastBuffer = [];
+}
+function queueDeferredToast(msg) {
+  if (_deferredToastBuffer !== null) _deferredToastBuffer.push(msg);
+  else toast(msg);
 }
 function flushDeferredPings() {
   const buf = _deferredPingBuffer;
+  const tbuf = _deferredToastBuffer;
   _deferredPingBuffer = null;
+  _deferredToastBuffer = null;
+  if (Array.isArray(tbuf)) tbuf.forEach(m => toast(m));
   if (!Array.isArray(buf)) return;
-  buf.forEach(item => postDiscordWebhook(item.groupId, item.payload, item.dedupKey, item.onSuccess));
+  buf.forEach(item => postDiscordWebhook(item.groupId, item.payload, item.dedupKey, item.onSuccess, item.opts || {}));
 }
 function discardDeferredPings() {
   _deferredPingBuffer = null;
+  _deferredToastBuffer = null;
 }
 
 function sendPoolClosedDiscordPing(group) {
@@ -1139,9 +1161,9 @@ function checkAndClosePoolIfDone(group, prevRound = null) {
   return false;
 }
 
-function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null, onSuccess = null) {
+function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null, onSuccess = null, opts = {}) {
   if (_deferredPingBuffer !== null) {
-    _deferredPingBuffer.push({ groupId, payload: payloadOrContent, dedupKey, onSuccess });
+    _deferredPingBuffer.push({ groupId, payload: payloadOrContent, dedupKey, onSuccess, opts });
     return Promise.resolve(true);
   }
   const webhookUrl = getPoolWebhookUrl(groupId);
@@ -1151,10 +1173,11 @@ function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null, onSucces
     ? { content: payloadOrContent, allowed_mentions: { parse: ["users"] } }
     : { allowed_mentions: { parse: ["users"] }, ...payloadOrContent };
   const effectiveKey = dedupKey || `auto_${groupId}_${JSON.stringify(payload).slice(0, 120)}`;
-  if (_hasSentWebhookKey(group, effectiveKey)) return Promise.resolve(false);
-  // Mark in-memory immediately to prevent same-tab double-send, but only persist to Firestore/localStorage once delivered
+  const isAutoTurnPing = String(effectiveKey).startsWith("turn_") && !String(effectiveKey).startsWith("turn_manual_");
+  if (!opts.lockAlreadyClaimed && _hasSentWebhookKey(group, effectiveKey)) return Promise.resolve(false);
+  // Mark in-memory immediately to prevent same-tab double-send
   _sentWebhookKeys.add(effectiveKey);
-  if (String(effectiveKey).startsWith("turn_")) _sentPingKeys.add(effectiveKey);
+  if (isAutoTurnPing) _sentPingKeys.add(effectiveKey);
 
   const qKey = String(groupId || "global");
   const prev = _webhookQueues[qKey] || Promise.resolve();
@@ -1199,12 +1222,27 @@ function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null, onSucces
   };
 
   const next = prev.then(async () => {
+    let claimedHere = !!opts.lockAlreadyClaimed;
     try {
+      // Atomic Firestore cross-tab lock for automatic turn pings (eliminates Watchdog vs Picker double-ping!)
+      if (isAutoTurnPing && !claimedHere) {
+        const won = await claimTurnPingLock(groupId, effectiveKey);
+        if (!won) {
+          // Another tab or the Watchdog already sent this exact turn ping
+          _markSentWebhookKey(group, effectiveKey);
+          return false;
+        }
+        claimedHere = true;
+        if (group) group.lastPingKey = effectiveKey;
+      }
       const ok = await sendWithRetry();
       if (ok) {
         _markSentWebhookKey(group, effectiveKey);
         if (typeof onSuccess === "function") onSuccess();
       } else {
+        if (isAutoTurnPing && claimedHere) {
+          await releaseTurnPingLock(groupId, effectiveKey);
+        }
         _unmarkSentWebhookKey(group, effectiveKey);
       }
       await new Promise(r => setTimeout(r, 250));
@@ -1381,7 +1419,7 @@ function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
   }, `round_${group.id}_${prevRound}`);
 }
 
-function sendDiscordTurnPing(group, force = false) {
+function sendDiscordTurnPing(group, force = false, lockAlreadyClaimed = false) {
   if (!group || !group.draftStarted || group.draftComplete || group.draftPaused) return;
   const webhookUrl = getPoolWebhookUrl(group.id);
   if (!webhookUrl) return;
@@ -1390,19 +1428,19 @@ function sendDiscordTurnPing(group, force = false) {
   const pingKey = force
     ? `turn_manual_${group.id}_${group.pickIndex}_${turn.playerId}_${Date.now()}`
     : `turn_${group.id}_${group.pickIndex}_${turn.playerId}`;
-  if (!force && (group.lastPingKey === pingKey || _sentPingKeys.has(pingKey) || _hasSentWebhookKey(group, pingKey))) return;
+  if (!force && !lockAlreadyClaimed && (group.lastPingKey === pingKey || _sentPingKeys.has(pingKey) || _hasSentWebhookKey(group, pingKey))) return;
   const m = getMeta(turn.playerId);
-  if (!force && m && Array.isArray(m.queue) && m.queue.length > 0) {
+  if (!force && !lockAlreadyClaimed && m && m.roster.length < MAX_PICK_MONS && Array.isArray(m.queue) && m.queue.length > 0) {
     const taken = getDraftedInPool(group.id);
     const hasValidQueued = m.queue.some(n => {
-      const c = POKEMON_MAP[String(n || "").toLowerCase()];
-      return c && !taken.has(c.name.toLowerCase()) && m.pointsSpent + c.points <= BUDGET;
+      const c = POKEMON_MAP[String(n || "").trim().toLowerCase()];
+      return c && !taken.has(c.name.toLowerCase()) && (m.pointsSpent || 0) + c.points <= BUDGET;
     });
     if (hasValidQueued) return;
   }
   const u = getUser(turn.playerId);
   if (!u) return;
-  if (!force && _deferredPingBuffer === null) _sentPingKeys.add(pingKey);
+  if (!force && !lockAlreadyClaimed && _deferredPingBuffer === null) _sentPingKeys.add(pingKey);
   const mention = formatDiscordMention(u);
   const remMs = (group.deadline && Number.isFinite(group.deadline)) ? Math.max(60000, group.deadline - Date.now()) : LATER_PICK_MS;
   const mins = Math.max(1, Math.round(remMs / 60000));
@@ -1416,18 +1454,15 @@ function sendDiscordTurnPing(group, force = false) {
         { name: "Player", value: mention, inline: true },
         { name: "Round", value: `Round ${turn.round}`, inline: true },
         { name: "Time Left", value: `**${hrsText}**`, inline: true },
-        { name: "Budget Left", value: `${BUDGET - m.pointsSpent} / ${BUDGET} pts`, inline: true },
+        { name: "Budget Left", value: `${BUDGET - (m.pointsSpent || 0)} / ${BUDGET} pts`, inline: true },
         { name: "Roster", value: `${m.roster.length} / ${MAX_PICK_MONS}`, inline: true }
       ],
       footer: { text: `${group.name} • Round ${turn.round}` },
       timestamp: new Date().toISOString()
     }]
   }, pingKey, () => {
-    if (!force) {
-      group.lastPingKey = pingKey;
-      markLastPingKeyInFirestore(group.id, pingKey);
-    }
-  });
+    if (!force && group) group.lastPingKey = pingKey;
+  }, { lockAlreadyClaimed });
 }
 
 
@@ -1454,16 +1489,18 @@ function scheduleTurnPingWatchdog() {
       return;
     }
     const m = getMeta(turn.playerId);
-    if (m && Array.isArray(m.queue) && m.queue.length > 0) {
+    if (m && m.roster.length < MAX_PICK_MONS && Array.isArray(m.queue) && m.queue.length > 0) {
       const taken = getDraftedInPool(gid);
       const hasValidQueued = m.queue.some(n => {
-        const c = POKEMON_MAP[String(n || "").toLowerCase()];
-        return c && !taken.has(c.name.toLowerCase()) && m.pointsSpent + c.points <= BUDGET;
+        const c = POKEMON_MAP[String(n || "").trim().toLowerCase()];
+        return c && !taken.has(c.name.toLowerCase()) && (m.pointsSpent || 0) + c.points <= BUDGET;
       });
       if (hasValidQueued) return;
     }
     if (_turnWatchdogTimers[gid] && _turnWatchdogTimers[gid].pingKey === pingKey) return;
     if (_turnWatchdogTimers[gid]) clearTimeout(_turnWatchdogTimers[gid].timer);
+    // 9s delay gives the active picker's browser plenty of time to finish Pick → Queue → Round → Turn cleanly
+    // AND claimTurnPingLock inside postDiscordWebhook guarantees only 1 browser can EVER send this pingKey
     const timer = setTimeout(async () => {
       delete _turnWatchdogTimers[gid];
       const latestG = Array.isArray(state.draftGroups) ? state.draftGroups.find(x => x.id === gid) : null;
@@ -1477,8 +1514,8 @@ function scheduleTurnPingWatchdog() {
       if (!wonLock) return;
       latestG.lastPingKey = pingKey;
       _sentPingKeys.add(pingKey);
-      sendDiscordTurnPing(latestG, true);
-    }, 4500);
+      sendDiscordTurnPing(latestG, false, true);
+    }, 9000);
     _turnWatchdogTimers[gid] = { pingKey, timer };
   });
 }
@@ -1832,7 +1869,9 @@ const MAX_QUEUE_SLOTS = 15;
 function getEffectiveQueue(uid, poolId) {
   const m = getMeta(uid);
   const taken = getDraftedInPool(poolId);
-  const cleaned = Array.isArray(m.queue) ? m.queue.filter(n => !taken.has(n.toLowerCase())) : [];
+  const cleaned = Array.isArray(m.queue)
+    ? m.queue.map(n => String(n || "").trim()).filter(n => n && !taken.has(n.toLowerCase()))
+    : [];
   m.queue = cleaned;
   return cleaned;
 }
@@ -1843,7 +1882,9 @@ function pruneTakenFromPoolQueues(poolId, monNameLower) {
   g.playerIds.forEach(pid => {
     const pm = getMeta(pid);
     if (Array.isArray(pm.queue) && pm.queue.length) {
-      pm.queue = pm.queue.filter(n => n.toLowerCase() !== monNameLower);
+      pm.queue = pm.queue
+        .map(n => String(n || "").trim())
+        .filter(n => n && n.toLowerCase() !== monNameLower);
     }
   });
 }
@@ -1988,7 +2029,7 @@ function processAutoDraftQueue(g) {
     const u = getUser(pid);
     recordRoundPick(g, turn.round, pid, chosenMon.name, false);
     sendQueuePickDiscordPing(g, u, chosenMon.name, turn.round, g.pickIndex, false);
-    toast(`Auto-drafted ${chosenMon.name} (${chosenMon.points} pts) for ${u ? u.username : "Player"} from queue!`);
+    queueDeferredToast(`Auto-drafted ${chosenMon.name} (${chosenMon.points} pts) for ${u ? u.username : "Player"} from queue!`);
     const nxt = findNextEligible(g, g.pickIndex + 1);
     if (nxt === -1) {
       g.draftComplete = true;
@@ -2069,3 +2110,1141 @@ window.adminAddManualPokemon = adminAddManualPokemon;
 window.adminSelectForManualPick = adminSelectForManualPick;
 window.sendMakeUpPickDiscordPing = sendMakeUpPickDiscordPing;
 window.adminPingCurrentTurn = adminPingCurrentTurn;
+
+// ==========================================
+// TRADES SYSTEM (Bench Free-Agent + Player-to-Player + Admin Access)
+// ==========================================
+function _poolTakenExcluding(poolId, excludeUid = null, excludeMonLower = null) {
+  const g = state.draftGroups.find(x => x.id === poolId);
+  const s = new Set();
+  if (!g) return s;
+  g.playerIds.forEach(pid => {
+    const roster = getMeta(pid).roster || [];
+    roster.forEach(r => {
+      const rl = r.name.toLowerCase();
+      if (excludeUid && pid === excludeUid && excludeMonLower && rl === excludeMonLower) return;
+      s.add(rl);
+    });
+  });
+  return s;
+}
+
+
+function _markRecentlyDropped(g, mon, uid, username) {
+  if (!g || !mon) return;
+  if (!Array.isArray(g.recentlyDropped)) g.recentlyDropped = [];
+  const lower = mon.name.toLowerCase();
+  g.recentlyDropped = g.recentlyDropped.filter(d => String(d.name || "").toLowerCase() !== lower);
+  g.recentlyDropped.unshift({
+    name: mon.name,
+    points: mon.points,
+    byId: uid,
+    byName: username || "Player",
+    ts: Date.now()
+  });
+  if (g.recentlyDropped.length > 40) g.recentlyDropped.length = 40;
+}
+
+function _clearRecentlyDropped(g, monNameLower) {
+  if (!g || !Array.isArray(g.recentlyDropped)) return;
+  g.recentlyDropped = g.recentlyDropped.filter(d => String(d.name || "").toLowerCase() !== monNameLower);
+}
+
+function _findPoolMonOwner(g, monNameLower) {
+  if (!g || !Array.isArray(g.playerIds)) return null;
+  for (const pid of g.playerIds) {
+    const pm = getMeta(pid);
+    if (Array.isArray(pm.roster) && pm.roster.some(r => r.name.toLowerCase() === monNameLower)) {
+      const u = getUser(pid);
+      return u ? u.username : "Another player";
+    }
+  }
+  return null;
+}
+
+function previewDropFreeAgent() {
+  if (!currentUser || currentUser.role === "admin") return;
+  const outName = (document.getElementById("faDropSel")?.value || "").trim();
+  const box = document.getElementById("faDropPreview");
+  const btn = document.getElementById("faDropBtn");
+  if (!box) return;
+  const outMon = POKEMON_MAP[outName.toLowerCase()];
+  if (!outMon) {
+    box.innerHTML = "";
+    if (btn) btn.disabled = true;
+    return;
+  }
+  const m = getMeta(currentUser.id);
+  const oldSpent = m.pointsSpent || 0;
+  const newSpent = Math.max(0, oldSpent - outMon.points);
+  const newLeft = BUDGET - newSpent;
+  const rosterCount = (m.roster || []).length;
+  const canDrop = rosterCount > 1;
+  box.innerHTML = `
+    <div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid ${canDrop ? "rgba(245,158,11,0.45)" : "rgba(244,63,94,0.45)"};">
+      <div style="display:flex;align-items:center;justify-content:center;gap:12px;margin-bottom:6px;">
+        ${spriteImg(outMon.name, "sprite-sm")}
+        <div><div style="font-weight:700;">${outMon.name}</div><span class="badge b-amber">+${outMon.points}p freed</span></div>
+      </div>
+      <div style="font-size:0.82rem;text-align:center;">
+        ${canDrop
+          ? `Frees <strong>+${outMon.points} pt${outMon.points > 1 ? "s" : ""}</strong> → new budget left: <strong>${newLeft} / ${BUDGET} pts</strong><br><span style="color:var(--text-dim);">Roster: ${rosterCount} → ${rosterCount - 1}/${MAX_PICK_MONS} • Opens 1 slot. Dropped mon enters the pool immediately!</span>`
+          : `<span style="color:#fda4af;">You must keep at least 1 Pokémon on your roster.</span>`}
+      </div>
+    </div>`;
+  if (btn) btn.disabled = !canDrop;
+}
+
+let _droppingFA = false;
+async function submitDropFreeAgent() {
+  if (_droppingFA) return;
+  _droppingFA = true;
+  try {
+    if (!currentUser || currentUser.role === "admin") return;
+    const outName = (document.getElementById("faDropSel")?.value || "").trim();
+    const pass = document.getElementById("faDropPass")?.value || "";
+    if (!outName) return toast("Select a Pokémon to drop.");
+    const outMon = POKEMON_MAP[outName.toLowerCase()];
+    if (!outMon) return toast("Invalid Pokémon selection.");
+
+    const localM = getMeta(currentUser.id);
+    if ((localM.roster || []).length <= 1) return toast("You must keep at least 1 Pokémon on your roster.");
+
+    const activeUser = getUser(currentUser.id) || currentUser;
+    const pwRes = await verifyPlayerPassword(activeUser, pass);
+    if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+
+    const uid = currentUser.id;
+    const txRes = await runLeagueTransaction((st) => {
+      beginDeferredPings();
+      const elig = getPlayerTradeEligibility(uid);
+      if (elig.tradesFinished) return { ok: false, error: "You have finished trading and can't enter the Trade page again." };
+      if (!elig.canTrade) return { ok: false, error: "You do not have trade access yet." };
+      const g = elig.g;
+      if (!g) return { ok: false, error: "You are not assigned to a draft pool." };
+      const m = getMeta(uid);
+      if ((m.roster || []).length <= 1) return { ok: false, error: "You must keep at least 1 Pokémon on your roster." };
+      const outIdx = m.roster.findIndex(r => r.name.toLowerCase() === outMon.name.toLowerCase());
+      if (outIdx === -1) return { ok: false, error: `${outMon.name} is no longer on your roster.` };
+
+      const oldSpent = m.pointsSpent || 0;
+      const newSpent = Math.max(0, oldSpent - outMon.points);
+      m.roster.splice(outIdx, 1);
+      m.pointsSpent = newSpent;
+      m.benchTradesUsed = (m.benchTradesUsed || 0) + 1;
+      m.openBenchSlots = (m.openBenchSlots || 0) + 1;
+      _markRecentlyDropped(g, outMon, uid, activeUser.username);
+
+      if (Array.isArray(st.tradeRequests)) {
+        st.tradeRequests.forEach(req => {
+          if (req.status !== "pending") return;
+          if ((req.fromId === uid && req.giveMon.toLowerCase() === outMon.name.toLowerCase()) ||
+              (req.toId === uid && req.wantMon.toLowerCase() === outMon.name.toLowerCase())) {
+            req.status = "cancelled";
+            req.resolvedAt = Date.now();
+            req.note = "Pokémon dropped into free-agent pool";
+          }
+        });
+      }
+
+      if (!Array.isArray(st.tradeHistory)) st.tradeHistory = [];
+      st.tradeHistory.unshift({
+        id: `td_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: "drop",
+        ts: Date.now(),
+        poolId: g.id,
+        poolName: g.name,
+        playerId: uid,
+        playerName: activeUser.username,
+        outMon: outMon.name,
+        outPts: outMon.points,
+        oldSpent,
+        newSpent
+      });
+      if (st.tradeHistory.length > 200) st.tradeHistory.length = 200;
+
+      const u = getUser(uid) || activeUser;
+      const mention = formatDiscordMention(u);
+      const key = `fa_drop_${g.id}_${uid}_${m.benchTradesUsed}_${outMon.name.toLowerCase()}`;
+      postDiscordWebhook(g.id, {
+        content: `📤 ${mention} dropped **${outMon.name}** (${outMon.points}p) into the free-agent pool!`,
+        embeds: [{
+          title: `📤 Released to Free-Agent Pool — ${g.name}`,
+          color: 0xF59E0B,
+          thumbnail: { url: _monSpriteUrl(outMon.name) },
+          fields: [
+            { name: "Player", value: mention, inline: true },
+            { name: "Released", value: `**${outMon.name}** (${outMon.points}p)`, inline: true },
+            { name: "Points Freed", value: `+${outMon.points} pts`, inline: true },
+            { name: "Budget Left", value: `${BUDGET - newSpent} / ${BUDGET} pts`, inline: true },
+            { name: "Roster", value: `${m.roster.length} / ${MAX_PICK_MONS}`, inline: true },
+            { name: "Pool Rule", value: "Available first-come, first-served", inline: true }
+          ],
+          footer: { text: `${g.name} • Free-Agent Release` },
+          timestamp: new Date().toISOString()
+        }]
+      }, key);
+
+      return { ok: true, newLeft: BUDGET - newSpent, rosterLen: m.roster.length };
+    }, toast);
+
+    if (txRes.ok) {
+      flushDeferredPings();
+      toast(`Dropped ${outMon.name} into the free-agent pool! You now have ${txRes.result.newLeft} pts left (${txRes.result.rosterLen}/${MAX_PICK_MONS} mons).`);
+    } else {
+      discardDeferredPings();
+    }
+    renderTabs();
+  } finally {
+    _droppingFA = false;
+  }
+}
+
+function previewClaimFreeAgent() {
+  if (!currentUser || currentUser.role === "admin") return;
+  const inName = (document.getElementById("faClaimSel")?.value || "").trim();
+  const box = document.getElementById("faClaimPreview");
+  const btn = document.getElementById("faClaimBtn");
+  if (!box) return;
+  const inMon = POKEMON_MAP[inName.toLowerCase()];
+  if (!inMon) {
+    box.innerHTML = "";
+    if (btn) btn.disabled = true;
+    return;
+  }
+  const m = getMeta(currentUser.id);
+  const g = state.draftGroups.find(x => x.id === m.draftGroupId);
+  const oldSpent = m.pointsSpent || 0;
+  const newSpent = oldSpent + inMon.points;
+  const newLeft = BUDGET - newSpent;
+  const rosterCount = (m.roster || []).length;
+  const alreadyTaken = g ? getDraftedInPool(g.id).has(inMon.name.toLowerCase()) : false;
+  const slotOk = rosterCount < MAX_PICK_MONS;
+  const budgetOk = newSpent <= BUDGET;
+  const valid = !alreadyTaken && slotOk && budgetOk;
+  let msg = "";
+  if (alreadyTaken) {
+    const owner = g ? _findPoolMonOwner(g.id, inMon.name.toLowerCase()) : null;
+    msg = `<span style="color:#fda4af;">Already claimed by <strong>${owner || "another player"}</strong>. Choose from the remaining Pokémon.</span>`;
+  } else if (!slotOk) {
+    msg = `<span style="color:#fda4af;">Roster full (${rosterCount}/${MAX_PICK_MONS}). Drop a Pokémon first.</span>`;
+  } else if (!budgetOk) {
+    msg = `<span style="color:#fda4af;">Not enough budget! Need <strong>${newSpent - BUDGET} more pt${newSpent - BUDGET > 1 ? "s" : ""}</strong> (you have ${BUDGET - oldSpent} pts left).</span>`;
+  } else {
+    msg = `<span style="color:#6ee7b7;">Ready to claim! First-come, first-served — locks immediately on submit.</span><br><span style="color:var(--text-dim);">Budget: ${oldSpent} → ${newSpent}/${BUDGET} pts (${newLeft} left) • Roster: ${rosterCount} → ${rosterCount + 1}/${MAX_PICK_MONS}</span>`;
+  }
+  box.innerHTML = `
+    <div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid ${valid ? "rgba(16,185,129,0.45)" : "rgba(244,63,94,0.45)"};">
+      <div style="display:flex;align-items:center;justify-content:center;gap:12px;margin-bottom:6px;">
+        ${spriteImg(inMon.name, "sprite-sm")}
+        <div><div style="font-weight:700;">${inMon.name}</div><span class="badge ${valid ? "b-green" : "b-red"}">-${inMon.points}p</span></div>
+      </div>
+      <div style="font-size:0.82rem;text-align:center;">${msg}</div>
+    </div>`;
+  if (btn) btn.disabled = !valid;
+}
+
+function selectFreeAgentForClaim(monName) {
+  const sel = document.getElementById("faClaimSel");
+  if (!sel) return toast("Unlock trade access to claim free agents.");
+  sel.value = monName;
+  previewClaimFreeAgent();
+  sel.scrollIntoView({ behavior: "smooth", block: "center" });
+  const pw = document.getElementById("faClaimPass");
+  if (pw) pw.focus();
+}
+
+let _claimingFA = false;
+async function submitClaimFreeAgent() {
+  if (_claimingFA) return;
+  _claimingFA = true;
+  try {
+    if (!currentUser || currentUser.role === "admin") return;
+    const inName = (document.getElementById("faClaimSel")?.value || "").trim();
+    const pass = document.getElementById("faClaimPass")?.value || "";
+    if (!inName) return toast("Select a replacement Pokémon to claim.");
+    const inMon = POKEMON_MAP[inName.toLowerCase()];
+    if (!inMon) return toast("Invalid Pokémon selection.");
+
+    const preM = getMeta(currentUser.id);
+    const preG = state.draftGroups.find(x => x.id === preM.draftGroupId);
+    if (!preG) return toast("You are not assigned to a draft pool.");
+    if ((preM.roster || []).length >= MAX_PICK_MONS) return toast(`Max ${MAX_PICK_MONS} Pokémon reached. Drop a Pokémon first.`);
+    if ((preM.pointsSpent || 0) + inMon.points > BUDGET) return toast(`Not enough budget (${BUDGET - (preM.pointsSpent || 0)} pts left).`);
+    if (getDraftedInPool(preG.id).has(inMon.name.toLowerCase())) {
+      const owner = _findPoolMonOwner(preG.id, inMon.name.toLowerCase());
+      renderTabs();
+      return toast(`⚡ Already claimed! ${owner || "Another player"} picked ${inMon.name} first (first-come, first-served). Choose another Pokémon.`);
+    }
+
+    const activeUser = getUser(currentUser.id) || currentUser;
+    const pwRes = await verifyPlayerPassword(activeUser, pass);
+    if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+
+    const uid = currentUser.id;
+    const txRes = await runLeagueTransaction((st) => {
+      beginDeferredPings();
+      const elig = getPlayerTradeEligibility(uid);
+      if (elig.tradesFinished) return { ok: false, error: "You have finished trading and can't enter the Trade page again." };
+      if (!elig.canTrade) return { ok: false, error: "You do not have trade access yet." };
+      const g = elig.g;
+      if (!g) return { ok: false, error: "You are not assigned to a draft pool." };
+      const m = getMeta(uid);
+      if ((m.roster || []).length >= MAX_PICK_MONS) {
+        return { ok: false, error: `Max ${MAX_PICK_MONS} Pokémon reached. Drop a Pokémon first.` };
+      }
+      if (getDraftedInPool(g.id).has(inMon.name.toLowerCase())) {
+        const owner = _findPoolMonOwner(g.id, inMon.name.toLowerCase());
+        return { ok: false, error: `⚡ Too late! ${owner || "Another player"} claimed ${inMon.name} first (first-come, first-served). Please choose from the remaining available Pokémon.` };
+      }
+      const oldSpent = m.pointsSpent || 0;
+      const newSpent = oldSpent + inMon.points;
+      if (newSpent > BUDGET) {
+        return { ok: false, error: `Not enough budget (need ${newSpent - BUDGET} more pts).` };
+      }
+
+      m.roster.push({ ...inMon });
+      m.pointsSpent = newSpent;
+      m.benchTradesUsed = (m.benchTradesUsed || 0) + 1;
+      if ((m.openBenchSlots || 0) > 0) m.openBenchSlots = Math.max(0, m.openBenchSlots - 1);
+      _clearRecentlyDropped(g, inMon.name.toLowerCase());
+      pruneTakenFromPoolQueues(g.id, inMon.name.toLowerCase());
+
+      if (!Array.isArray(st.tradeHistory)) st.tradeHistory = [];
+      const claimSeq = st.tradeHistory.filter(h => h.type === "claim" && h.poolId === g.id).length + 1;
+      st.tradeHistory.unshift({
+        id: `tc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: "claim",
+        fcfsSeq: claimSeq,
+        ts: Date.now(),
+        poolId: g.id,
+        poolName: g.name,
+        playerId: uid,
+        playerName: activeUser.username,
+        inMon: inMon.name,
+        inPts: inMon.points,
+        oldSpent,
+        newSpent
+      });
+      if (st.tradeHistory.length > 200) st.tradeHistory.length = 200;
+
+      const u = getUser(uid) || activeUser;
+      const mention = formatDiscordMention(u);
+      const key = `fa_claim_${g.id}_${uid}_${m.benchTradesUsed}_${inMon.name.toLowerCase()}`;
+      postDiscordWebhook(g.id, {
+        content: `📥 ${mention} claimed **${inMon.name}** (${inMon.points}p) from the free-agent pool! *(FCFS #${claimSeq})*`,
+        embeds: [{
+          title: `📥 Free Agent Claimed — ${g.name}`,
+          color: 0x10B981,
+          thumbnail: { url: _monSpriteUrl(inMon.name) },
+          fields: [
+            { name: "Player", value: mention, inline: true },
+            { name: "Claimed", value: `**${inMon.name}** (${inMon.points}p)`, inline: true },
+            { name: "Priority", value: `FCFS #${claimSeq}`, inline: true },
+            { name: "Budget Left", value: `${BUDGET - newSpent} / ${BUDGET} pts`, inline: true },
+            { name: "Roster", value: `${m.roster.length} / ${MAX_PICK_MONS}`, inline: true }
+          ],
+          footer: { text: `${g.name} • First-Come, First-Served` },
+          timestamp: new Date().toISOString()
+        }]
+      }, key);
+
+      return { ok: true, newLeft: BUDGET - newSpent, rosterLen: m.roster.length };
+    }, toast);
+
+    if (txRes.ok) {
+      flushDeferredPings();
+      toast(`Claimed ${inMon.name} (${inMon.points} pts)! Budget left: ${txRes.result.newLeft} pts (${txRes.result.rosterLen}/${MAX_PICK_MONS} mons).`);
+    } else {
+      discardDeferredPings();
+    }
+    renderTabs();
+  } finally {
+    _claimingFA = false;
+  }
+}
+
+function previewBenchTrade() {
+  if (!currentUser || currentUser.role === "admin") return;
+  const outName = (document.getElementById("benchOutSel")?.value || "").trim();
+  const inName = (document.getElementById("benchInSel")?.value || "").trim();
+  const box = document.getElementById("benchTradePreview");
+  const btn = document.getElementById("benchTradeBtn");
+  if (!box) return;
+  const outMon = POKEMON_MAP[outName.toLowerCase()];
+  const inMon = POKEMON_MAP[inName.toLowerCase()];
+  if (!outMon || !inMon) {
+    box.innerHTML = "";
+    if (btn) btn.disabled = true;
+    return;
+  }
+  const m = getMeta(currentUser.id);
+  const oldSpent = m.pointsSpent || 0;
+  const oldLeft = BUDGET - oldSpent;
+  const newSpent = oldSpent - outMon.points + inMon.points;
+  const newLeft = BUDGET - newSpent;
+  const diff = outMon.points - inMon.points; // >0 frees pts, <0 uses pts
+  const valid = newSpent <= BUDGET && outMon.name.toLowerCase() !== inMon.name.toLowerCase();
+  const caseMsg = diff === 0
+    ? `<span style="color:#6ee7b7;">Same-point swap — budget stays unchanged (${newLeft} pts left).</span>`
+    : diff > 0
+      ? `<span style="color:#6ee7b7;">Frees <strong>+${diff} pt${diff > 1 ? "s" : ""}</strong> — new budget left: <strong>${newLeft} pts</strong> (kept for future trades).</span>`
+      : newSpent <= BUDGET
+        ? `<span style="color:#fcd34d;">Uses <strong>${Math.abs(diff)} pt${Math.abs(diff) > 1 ? "s" : ""}</strong> from your remaining budget — new budget left: <strong>${newLeft} pts</strong>.</span>`
+        : `<span style="color:#fda4af;">Over budget! Need <strong>${newSpent - BUDGET} more pt${newSpent - BUDGET > 1 ? "s" : ""}</strong> (max available: ${oldLeft + outMon.points} pts).</span>`;
+  box.innerHTML = `
+    <div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid ${valid ? "rgba(16,185,129,0.4)" : "rgba(244,63,94,0.45)"};">
+      <div style="display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="text-align:center;">${spriteImg(outMon.name, "sprite-sm")}<div style="font-size:0.84rem;font-weight:700;">${outMon.name}</div><span class="badge b-red">-${outMon.points}p</span></div>
+        <span style="font-size:1.3rem;">⇄</span>
+        <div style="text-align:center;">${spriteImg(inMon.name, "sprite-sm")}<div style="font-size:0.84rem;font-weight:700;">${inMon.name}</div><span class="badge b-green">+${inMon.points}p</span></div>
+      </div>
+      <div style="font-size:0.82rem;text-align:center;">${caseMsg}</div>
+      <div style="font-size:0.76rem;color:var(--text-dim);text-align:center;margin-top:4px;">Roster stays ${m.roster.length}/${MAX_PICK_MONS} • Spent: ${oldSpent} → ${newSpent}/${BUDGET} pts</div>
+    </div>`;
+  if (btn) btn.disabled = !valid;
+}
+
+let _submittingBenchTrade = false;
+async function submitBenchTrade() {
+  if (_submittingBenchTrade) return;
+  _submittingBenchTrade = true;
+  try {
+    if (!currentUser || currentUser.role === "admin") return;
+    const outName = (document.getElementById("benchOutSel")?.value || "").trim();
+    const inName = (document.getElementById("benchInSel")?.value || "").trim();
+    const pass = document.getElementById("benchTradePass")?.value || "";
+    if (!outName || !inName) return toast("Select both Pokémon to swap.");
+    const outMon = POKEMON_MAP[outName.toLowerCase()];
+    const inMon = POKEMON_MAP[inName.toLowerCase()];
+    if (!outMon || !inMon) return toast("Invalid Pokémon selection.");
+    if (outMon.name.toLowerCase() === inMon.name.toLowerCase()) return toast("Choose a different Pokémon.");
+
+    const activeUser = getUser(currentUser.id) || currentUser;
+    const pwRes = await verifyPlayerPassword(activeUser, pass);
+    if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+
+    const uid = currentUser.id;
+    const txRes = await runLeagueTransaction((st) => {
+      beginDeferredPings();
+      const elig = getPlayerTradeEligibility(uid);
+      if (elig.tradesFinished) return { ok: false, error: "You have finished trading and can't enter the Trade page again." };
+      if (!elig.canTrade) return { ok: false, error: "You do not have trade access yet. Check the 3 rules or wait for Admin." };
+      const g = elig.g;
+      if (!g) return { ok: false, error: "You are not assigned to a draft pool." };
+      const m = getMeta(uid);
+      const outIdx = m.roster.findIndex(r => r.name.toLowerCase() === outMon.name.toLowerCase());
+      if (outIdx === -1) return { ok: false, error: `${outMon.name} is no longer on your roster.` };
+      const taken = _poolTakenExcluding(g.id, uid, outMon.name.toLowerCase());
+      if (taken.has(inMon.name.toLowerCase())) return { ok: false, error: `${inMon.name} is already owned in ${g.name}.` };
+      const oldSpent = m.pointsSpent || 0;
+      const newSpent = oldSpent - outMon.points + inMon.points;
+      if (newSpent > BUDGET) return { ok: false, error: `Not enough budget (need ${newSpent - BUDGET} more pts).` };
+      if (newSpent < 0) return { ok: false, error: "Invalid budget calculation." };
+
+      m.roster.splice(outIdx, 1, { ...inMon });
+      m.pointsSpent = newSpent;
+      m.benchTradesUsed = (m.benchTradesUsed || 0) + 1;
+      _markRecentlyDropped(g, outMon, uid, activeUser.username);
+      _clearRecentlyDropped(g, inMon.name.toLowerCase());
+      pruneTakenFromPoolQueues(g.id, inMon.name.toLowerCase());
+
+      // Auto-cancel pending player trade requests that reference the dropped mon
+      if (Array.isArray(st.tradeRequests)) {
+        st.tradeRequests.forEach(req => {
+          if (req.status !== "pending") return;
+          if ((req.fromId === uid && req.giveMon.toLowerCase() === outMon.name.toLowerCase()) ||
+              (req.toId === uid && req.wantMon.toLowerCase() === outMon.name.toLowerCase())) {
+            req.status = "cancelled";
+            req.resolvedAt = Date.now();
+            req.note = "Pokémon swapped in bench trade";
+          }
+        });
+      }
+
+      if (!Array.isArray(st.tradeHistory)) st.tradeHistory = [];
+      st.tradeHistory.unshift({
+        id: `tb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: "bench",
+        ts: Date.now(),
+        poolId: g.id,
+        poolName: g.name,
+        playerId: uid,
+        playerName: activeUser.username,
+        outMon: outMon.name,
+        outPts: outMon.points,
+        inMon: inMon.name,
+        inPts: inMon.points,
+        oldSpent,
+        newSpent
+      });
+      if (st.tradeHistory.length > 200) st.tradeHistory.length = 200;
+
+      const u = getUser(uid) || activeUser;
+      const mention = formatDiscordMention(u);
+      const diff = outMon.points - inMon.points;
+      const deltaTxt = diff === 0 ? "Budget unchanged" : (diff > 0 ? `+${diff} pt(s) freed` : `-${Math.abs(diff)} pt(s) used`);
+      const key = `bench_trade_${g.id}_${uid}_${m.benchTradesUsed}_${inMon.name.toLowerCase()}`;
+      postDiscordWebhook(g.id, {
+        content: `🔁 ${mention} bench-traded **${outMon.name}** (${outMon.points}p) → **${inMon.name}** (${inMon.points}p)`,
+        embeds: [{
+          title: `🔁 Bench Trade — ${g.name}`,
+          color: 0x06B6D4,
+          thumbnail: { url: _monSpriteUrl(inMon.name) },
+          fields: [
+            { name: "Player", value: mention, inline: true },
+            { name: "Released", value: `${outMon.name} (${outMon.points}p)`, inline: true },
+            { name: "Picked Up", value: `**${inMon.name}** (${inMon.points}p)`, inline: true },
+            { name: "Budget Change", value: deltaTxt, inline: true },
+            { name: "Budget Left", value: `${BUDGET - newSpent} / ${BUDGET} pts`, inline: true },
+            { name: "Roster", value: `${m.roster.length} / ${MAX_PICK_MONS}`, inline: true }
+          ],
+          footer: { text: `${g.name} • Bench Trade #${m.benchTradesUsed}` },
+          timestamp: new Date().toISOString()
+        }]
+      }, key);
+
+      return { ok: true, newLeft: BUDGET - newSpent };
+    }, toast);
+
+    if (txRes.ok) {
+      flushDeferredPings();
+      toast(`Bench trade complete! Swapped ${outMon.name} → ${inMon.name} (${txRes.result.newLeft} pts left).`);
+    } else {
+      discardDeferredPings();
+    }
+    renderTabs();
+  } finally {
+    _submittingBenchTrade = false;
+  }
+}
+
+function onTradeTargetChange() {
+  const targetId = document.getElementById("p2pTargetSel")?.value || "";
+  const wantSel = document.getElementById("p2pWantSel");
+  if (!wantSel) return;
+  if (!targetId) {
+    wantSel.innerHTML = `<option value="">— Select player first —</option>`;
+    previewPlayerTrade();
+    return;
+  }
+  const tm = getMeta(targetId);
+  const roster = Array.isArray(tm.roster) ? tm.roster : [];
+  wantSel.innerHTML = `<option value="">— Choose Pokémon —</option>` + roster.map(r => `<option value="${r.name}">${r.name} (${r.points} pts)</option>`).join("");
+  previewPlayerTrade();
+}
+
+function previewPlayerTrade() {
+  if (!currentUser || currentUser.role === "admin") return;
+  const targetId = document.getElementById("p2pTargetSel")?.value || "";
+  const giveName = (document.getElementById("p2pGiveSel")?.value || "").trim();
+  const wantName = (document.getElementById("p2pWantSel")?.value || "").trim();
+  const box = document.getElementById("p2pTradePreview");
+  const btn = document.getElementById("p2pTradeBtn");
+  if (!box) return;
+  const giveMon = POKEMON_MAP[giveName.toLowerCase()];
+  const wantMon = POKEMON_MAP[wantName.toLowerCase()];
+  const targetUser = targetId ? getUser(targetId) : null;
+  if (!targetUser || !giveMon || !wantMon) {
+    box.innerHTML = "";
+    if (btn) btn.disabled = true;
+    return;
+  }
+  const myM = getMeta(currentUser.id);
+  const thM = getMeta(targetId);
+  const myOldSpent = myM.pointsSpent || 0;
+  const thOldSpent = thM.pointsSpent || 0;
+  const myNewSpent = myOldSpent - giveMon.points + wantMon.points;
+  const thNewSpent = thOldSpent - wantMon.points + giveMon.points;
+  const myDiff = giveMon.points - wantMon.points;
+  const thDiff = wantMon.points - giveMon.points;
+  const samePool = myM.draftGroupId === thM.draftGroupId;
+  const dupForMe = !samePool && _poolTakenExcluding(myM.draftGroupId, null, null).has(wantMon.name.toLowerCase());
+  const dupForThem = !samePool && _poolTakenExcluding(thM.draftGroupId, null, null).has(giveMon.name.toLowerCase());
+  const valid = myNewSpent <= BUDGET && thNewSpent <= BUDGET && !dupForMe && !dupForThem && myNewSpent >= 0 && thNewSpent >= 0;
+
+  let noteHtml = "";
+  if (dupForMe) noteHtml = `<div style="color:#fda4af;margin-top:6px;">${wantMon.name} is already owned by someone in your pool!</div>`;
+  else if (dupForThem) noteHtml = `<div style="color:#fda4af;margin-top:6px;">${giveMon.name} is already owned by someone in ${targetUser.username}'s pool!</div>`;
+  else if (myNewSpent > BUDGET) noteHtml = `<div style="color:#fda4af;margin-top:6px;">You don't have enough budget (need ${myNewSpent - BUDGET} more pt(s)).</div>`;
+  else if (thNewSpent > BUDGET) noteHtml = `<div style="color:#fda4af;margin-top:6px;">${targetUser.username} doesn't have enough budget (needs ${thNewSpent - BUDGET} more pt(s)).</div>`;
+  else if (myDiff === 0) noteHtml = `<div style="color:#6ee7b7;margin-top:6px;">Same-point trade — both budgets stay unchanged.</div>`;
+  else noteHtml = `<div style="color:#fcd34d;margin-top:6px;">Different-point trade — both players stay within 100 pts!</div>`;
+
+  const fmtD = (d) => d === 0 ? "±0p" : (d > 0 ? `+${d}p freed` : `-${Math.abs(d)}p used`);
+  box.innerHTML = `
+    <div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid ${valid ? "rgba(139,92,246,0.45)" : "rgba(244,63,94,0.45)"};font-size:0.82rem;">
+      <div style="display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="text-align:center;">${spriteImg(giveMon.name, "sprite-sm")}<div><strong>${giveMon.name}</strong> (${giveMon.points}p)</div><div style="font-size:0.72rem;color:var(--text-dim);">You → ${targetUser.username}</div></div>
+        <span style="font-size:1.3rem;">⇄</span>
+        <div style="text-align:center;">${spriteImg(wantMon.name, "sprite-sm")}<div><strong>${wantMon.name}</strong> (${wantMon.points}p)</div><div style="font-size:0.72rem;color:var(--text-dim);">${targetUser.username} → You</div></div>
+      </div>
+      <div style="display:flex;justify-content:space-around;gap:10px;flex-wrap:wrap;">
+        <div>You: ${myOldSpent} → <strong>${myNewSpent}/100</strong> (${fmtD(myDiff)})</div>
+        <div>${targetUser.username}: ${thOldSpent} → <strong>${thNewSpent}/100</strong> (${fmtD(thDiff)})</div>
+      </div>
+      <div style="text-align:center;">${noteHtml}</div>
+    </div>`;
+  if (btn) btn.disabled = !valid;
+}
+
+let _sendingTradeReq = false;
+async function submitPlayerTradeRequest() {
+  if (_sendingTradeReq) return;
+  _sendingTradeReq = true;
+  try {
+    if (!currentUser || currentUser.role === "admin") return;
+    const targetId = document.getElementById("p2pTargetSel")?.value || "";
+    const giveName = (document.getElementById("p2pGiveSel")?.value || "").trim();
+    const wantName = (document.getElementById("p2pWantSel")?.value || "").trim();
+    const pass = document.getElementById("p2pTradePass")?.value || "";
+    if (!targetId || !giveName || !wantName) return toast("Select player and both Pokémon.");
+    if (targetId === currentUser.id) return toast("You cannot trade with yourself.");
+    const giveMon = POKEMON_MAP[giveName.toLowerCase()];
+    const wantMon = POKEMON_MAP[wantName.toLowerCase()];
+    if (!giveMon || !wantMon) return toast("Invalid Pokémon.");
+
+    const activeUser = getUser(currentUser.id) || currentUser;
+    const pwRes = await verifyPlayerPassword(activeUser, pass);
+    if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+
+    const uid = currentUser.id;
+    const txRes = await runLeagueTransaction((st) => {
+      beginDeferredPings();
+      const myElig = getPlayerTradeEligibility(uid);
+      const thElig = getPlayerTradeEligibility(targetId);
+      if (myElig.tradesFinished) return { ok: false, error: "You have finished trading and can't enter the Trade page again." };
+      if (thElig.tradesFinished) return { ok: false, error: "That player has finished trading." };
+      if (!myElig.canTrade) return { ok: false, error: "You do not have trade access yet." };
+      if (!thElig.canTrade) return { ok: false, error: "That player does not have trade access yet." };
+      if (myElig.playerTradesLeft <= 0) return { ok: false, error: `You used all ${MAX_PLAYER_TRADES} player-to-player trades.` };
+      if (thElig.playerTradesLeft <= 0) return { ok: false, error: "That player already used all 3 player-to-player trades." };
+
+      const myM = getMeta(uid);
+      const thM = getMeta(targetId);
+      const fromUser = getUser(uid) || activeUser;
+      const toUser = getUser(targetId);
+      if (!toUser) return { ok: false, error: "Target player not found." };
+      if (!myM.roster.some(r => r.name.toLowerCase() === giveMon.name.toLowerCase())) return { ok: false, error: `${giveMon.name} is not on your roster.` };
+      if (!thM.roster.some(r => r.name.toLowerCase() === wantMon.name.toLowerCase())) return { ok: false, error: `${wantMon.name} is not on ${toUser.username}'s roster.` };
+
+      const samePool = myM.draftGroupId === thM.draftGroupId;
+      if (!samePool) {
+        if (_poolTakenExcluding(myM.draftGroupId, null, null).has(wantMon.name.toLowerCase())) {
+          return { ok: false, error: `${wantMon.name} is already owned in your pool.` };
+        }
+        if (_poolTakenExcluding(thM.draftGroupId, null, null).has(giveMon.name.toLowerCase())) {
+          return { ok: false, error: `${giveMon.name} is already owned in ${toUser.username}'s pool.` };
+        }
+      }
+
+      const myNewSpent = (myM.pointsSpent || 0) - giveMon.points + wantMon.points;
+      const thNewSpent = (thM.pointsSpent || 0) - wantMon.points + giveMon.points;
+      if (myNewSpent > BUDGET || thNewSpent > BUDGET) return { ok: false, error: "One or both players would exceed the 100-pt budget." };
+
+      if (!Array.isArray(st.tradeRequests)) st.tradeRequests = [];
+      const dupPending = st.tradeRequests.some(r =>
+        r.status === "pending" && r.fromId === uid && r.toId === targetId &&
+        r.giveMon.toLowerCase() === giveMon.name.toLowerCase() && r.wantMon.toLowerCase() === wantMon.name.toLowerCase()
+      );
+      if (dupPending) return { ok: false, error: "You already sent this exact trade request." };
+
+      const reqId = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      st.tradeRequests.unshift({
+        id: reqId,
+        status: "pending",
+        createdAt: Date.now(),
+        fromId: uid,
+        fromName: fromUser.username,
+        fromPoolId: myM.draftGroupId,
+        toId: targetId,
+        toName: toUser.username,
+        toPoolId: thM.draftGroupId,
+        giveMon: giveMon.name,
+        givePts: giveMon.points,
+        wantMon: wantMon.name,
+        wantPts: wantMon.points
+      });
+
+      const fromMention = formatDiscordMention(fromUser);
+      const toMention = formatDiscordMention(toUser);
+      const pingPool = thM.draftGroupId || myM.draftGroupId || 1;
+      postDiscordWebhook(pingPool, {
+        content: `📩 ${toMention} — ${fromMention} sent you a trade request: **${giveMon.name}** (${giveMon.points}p) ⇄ **${wantMon.name}** (${wantMon.points}p)`,
+        embeds: [{
+          title: "📩 New Player Trade Request",
+          color: 0x3B82F6,
+          fields: [
+            { name: "From", value: `${fromMention} gives **${giveMon.name}** (${giveMon.points}p)`, inline: true },
+            { name: "To", value: `${toMention} gives **${wantMon.name}** (${wantMon.points}p)`, inline: true },
+            { name: "Action Needed", value: `${toUser.username} must open **Trades** tab & enter password to Accept/Reject.`, inline: false }
+          ],
+          footer: { text: "Pending Confirmation • No trades deducted until accepted" },
+          timestamp: new Date().toISOString()
+        }]
+      }, `trade_req_${reqId}`);
+
+      return { ok: true, toName: toUser.username };
+    }, toast);
+
+    if (txRes.ok) {
+      flushDeferredPings();
+      toast(`Trade request sent to ${txRes.result.toName}! Waiting for their password confirmation.`);
+    } else {
+      discardDeferredPings();
+    }
+    renderTabs();
+  } finally {
+    _sendingTradeReq = false;
+  }
+}
+
+let _respondingTrade = false;
+async function acceptPlayerTrade(reqId) {
+  if (_respondingTrade) return;
+  _respondingTrade = true;
+  try {
+    if (!currentUser || currentUser.role === "admin") return;
+    const pass = document.getElementById(`tradeAcceptPass_${reqId}`)?.value || "";
+    const activeUser = getUser(currentUser.id) || currentUser;
+    const pwRes = await verifyPlayerPassword(activeUser, pass);
+    if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+
+    const uid = currentUser.id;
+    const txRes = await runLeagueTransaction((st) => {
+      beginDeferredPings();
+      const req = (st.tradeRequests || []).find(r => r.id === reqId);
+      if (!req || req.status !== "pending") return { ok: false, error: "This trade request is no longer pending." };
+      if (req.toId !== uid) return { ok: false, error: "Only the receiving player can accept this trade." };
+
+      const fromElig = getPlayerTradeEligibility(req.fromId);
+      const toElig = getPlayerTradeEligibility(req.toId);
+      if (fromElig.tradesFinished) return { ok: false, error: `${req.fromName} has finished trading.` };
+      if (toElig.tradesFinished) return { ok: false, error: "You have finished trading and can't enter the Trade page again." };
+      if (!fromElig.canTrade || !toElig.canTrade) return { ok: false, error: "Both players must have trade access." };
+      if (fromElig.playerTradesLeft <= 0) return { ok: false, error: `${req.fromName} has no player trades left.` };
+      if (toElig.playerTradesLeft <= 0) return { ok: false, error: "You have no player trades left." };
+
+      const fromM = getMeta(req.fromId);
+      const toM = getMeta(req.toId);
+      const fromUser = getUser(req.fromId);
+      const toUser = getUser(req.toId);
+      if (!fromUser || !toUser) return { ok: false, error: "Player account not found." };
+
+      const gIdx = fromM.roster.findIndex(r => r.name.toLowerCase() === req.giveMon.toLowerCase());
+      const wIdx = toM.roster.findIndex(r => r.name.toLowerCase() === req.wantMon.toLowerCase());
+      if (gIdx === -1) return { ok: false, error: `${req.fromName} no longer owns ${req.giveMon}.` };
+      if (wIdx === -1) return { ok: false, error: `You no longer own ${req.wantMon}.` };
+
+      const giveObj = { ...fromM.roster[gIdx] };
+      const wantObj = { ...toM.roster[wIdx] };
+
+      const samePool = fromM.draftGroupId === toM.draftGroupId;
+      if (!samePool) {
+        if (_poolTakenExcluding(fromM.draftGroupId, null, null).has(wantObj.name.toLowerCase())) {
+          return { ok: false, error: `${wantObj.name} is already owned in ${req.fromName}'s pool.` };
+        }
+        if (_poolTakenExcluding(toM.draftGroupId, null, null).has(giveObj.name.toLowerCase())) {
+          return { ok: false, error: `${giveObj.name} is already owned in your pool.` };
+        }
+      }
+
+      const fOld = fromM.pointsSpent || 0;
+      const tOld = toM.pointsSpent || 0;
+      const fNew = fOld - giveObj.points + wantObj.points;
+      const tNew = tOld - wantObj.points + giveObj.points;
+      if (fNew > BUDGET || tNew > BUDGET || fNew < 0 || tNew < 0) {
+        return { ok: false, error: "Trade would exceed the 100-pt draft budget." };
+      }
+
+      // Execute atomic swap
+      fromM.roster.splice(gIdx, 1, wantObj);
+      toM.roster.splice(wIdx, 1, giveObj);
+      fromM.pointsSpent = fNew;
+      toM.pointsSpent = tNew;
+      fromM.playerTradesUsed = (fromM.playerTradesUsed || 0) + 1;
+      toM.playerTradesUsed = (toM.playerTradesUsed || 0) + 1;
+      const fg = st.draftGroups.find(x => x.id === fromM.draftGroupId);
+      const tg = st.draftGroups.find(x => x.id === toM.draftGroupId);
+      if (fg) { _clearRecentlyDropped(fg, wantObj.name.toLowerCase()); pruneTakenFromPoolQueues(fromM.draftGroupId, wantObj.name.toLowerCase()); }
+      if (tg) { _clearRecentlyDropped(tg, giveObj.name.toLowerCase()); pruneTakenFromPoolQueues(toM.draftGroupId, giveObj.name.toLowerCase()); }
+
+      req.status = "accepted";
+      req.resolvedAt = Date.now();
+
+      // Cancel any other pending requests colliding with the swapped Pokémon
+      st.tradeRequests.forEach(other => {
+        if (other.id === req.id || other.status !== "pending") return;
+        const hitsFrom = (other.fromId === req.fromId && other.giveMon.toLowerCase() === giveObj.name.toLowerCase()) ||
+                         (other.toId === req.fromId && other.wantMon.toLowerCase() === giveObj.name.toLowerCase());
+        const hitsTo = (other.fromId === req.toId && other.giveMon.toLowerCase() === wantObj.name.toLowerCase()) ||
+                       (other.toId === req.toId && other.wantMon.toLowerCase() === wantObj.name.toLowerCase());
+        if (hitsFrom || hitsTo) {
+          other.status = "cancelled";
+          other.resolvedAt = Date.now();
+          other.note = "Pokémon already traded";
+        }
+      });
+
+      if (!Array.isArray(st.tradeHistory)) st.tradeHistory = [];
+      st.tradeHistory.unshift({
+        id: `tp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: "player",
+        ts: Date.now(),
+        poolId: fromM.draftGroupId,
+        fromId: req.fromId,
+        fromName: fromUser.username,
+        fromPoolId: fromM.draftGroupId,
+        toId: req.toId,
+        toName: toUser.username,
+        toPoolId: toM.draftGroupId,
+        giveMon: giveObj.name,
+        givePts: giveObj.points,
+        wantMon: wantObj.name,
+        wantPts: wantObj.points,
+        fromOldSpent: fOld,
+        fromNewSpent: fNew,
+        toOldSpent: tOld,
+        toNewSpent: tNew
+      });
+      if (st.tradeHistory.length > 200) st.tradeHistory.length = 200;
+
+      const fMention = formatDiscordMention(fromUser);
+      const tMention = formatDiscordMention(toUser);
+      const fDiff = giveObj.points - wantObj.points;
+      const tDiff = wantObj.points - giveObj.points;
+      const fmtDelta = (d) => d === 0 ? "±0p" : (d > 0 ? `+${d}p freed` : `-${Math.abs(d)}p used`);
+      const embedPayload = {
+        content: `🤝 ${fMention} ⇄ ${tMention} — Trade Completed! (**${giveObj.name}** for **${wantObj.name}**)`,
+        embeds: [{
+          title: "🤝 Player-to-Player Trade Complete",
+          color: 0x10B981,
+          fields: [
+            { name: fromUser.username, value: `Gave **${giveObj.name}** (${giveObj.points}p)\nGot **${wantObj.name}** (${wantObj.points}p)\nBudget: ${BUDGET - fNew}/100 left (${fmtDelta(fDiff)})\nTrades left: ${MAX_PLAYER_TRADES - fromM.playerTradesUsed}/${MAX_PLAYER_TRADES}`, inline: true },
+            { name: toUser.username, value: `Gave **${wantObj.name}** (${wantObj.points}p)\nGot **${giveObj.name}** (${giveObj.points}p)\nBudget: ${BUDGET - tNew}/100 left (${fmtDelta(tDiff)})\nTrades left: ${MAX_PLAYER_TRADES - toM.playerTradesUsed}/${MAX_PLAYER_TRADES}`, inline: true }
+          ],
+          footer: { text: samePool ? (fromM.draftGroupId === 1 ? "Draft Pool A" : "Draft Pool B") : "Cross-Pool Trade" },
+          timestamp: new Date().toISOString()
+        }]
+      };
+      const pools = samePool ? [fromM.draftGroupId || 1] : [fromM.draftGroupId || 1, toM.draftGroupId || 2];
+      pools.forEach(pid => {
+        postDiscordWebhook(pid, embedPayload, `trade_done_${req.id}_p${pid}`);
+      });
+
+      return { ok: true, give: giveObj.name, want: wantObj.name, fromName: fromUser.username };
+    }, toast);
+
+    if (txRes.ok) {
+      flushDeferredPings();
+      toast(`Trade accepted! Swapped ${txRes.result.want} ↔ ${txRes.result.give} with ${txRes.result.fromName}.`);
+    } else {
+      discardDeferredPings();
+    }
+    renderTabs();
+  } finally {
+    _respondingTrade = false;
+  }
+}
+
+async function rejectPlayerTrade(reqId) {
+  if (!currentUser || currentUser.role === "admin") return;
+  const uid = currentUser.id;
+  const txRes = await runLeagueTransaction((st) => {
+    const req = (st.tradeRequests || []).find(r => r.id === reqId);
+    if (!req || req.status !== "pending") return { ok: false, error: "Request no longer pending." };
+    if (req.toId !== uid) return { ok: false, error: "Not authorized." };
+    req.status = "rejected";
+    req.resolvedAt = Date.now();
+    return { ok: true };
+  }, toast);
+  if (txRes.ok) toast("Trade request rejected. No trades deducted.");
+  renderTabs();
+}
+
+async function cancelPlayerTrade(reqId) {
+  if (!currentUser) return;
+  const uid = currentUser.id;
+  const isAdmin = currentUser.role === "admin";
+  const txRes = await runLeagueTransaction((st) => {
+    const req = (st.tradeRequests || []).find(r => r.id === reqId);
+    if (!req || req.status !== "pending") return { ok: false, error: "Request no longer pending." };
+    if (!isAdmin && req.fromId !== uid) return { ok: false, error: "Not authorized." };
+    req.status = "cancelled";
+    req.resolvedAt = Date.now();
+    return { ok: true };
+  }, toast);
+  if (txRes.ok) toast("Trade request cancelled.");
+  renderTabs();
+}
+
+// Admin Trade Access Controls
+async function adminTogglePlayerTradeAccess(uid, grant) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const txRes = await runLeagueTransaction(() => {
+    const u = getUser(uid);
+    if (!u) return { ok: false, error: "Player not found." };
+    const m = getMeta(uid);
+    if (grant && m.tradesFinished) {
+      return { ok: false, error: `${u.username} finished trading. Use Admin Reopen if you intentionally want to unlock them.` };
+    }
+    m.tradeAccess = !!grant;
+    return { ok: true, username: u.username, granted: !!grant };
+  }, toast);
+  if (txRes.ok) toast(`${txRes.result.granted ? "Granted" : "Revoked"} trade access for ${txRes.result.username}.`);
+  renderTabs();
+}
+
+async function adminGrantAllEligibleTrades() {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const txRes = await runLeagueTransaction((st) => {
+    const cache = {};
+    let count = 0;
+    (st.users || []).filter(u => u.role === "player").forEach(u => {
+      const e = getPlayerTradeEligibility(u.id, cache);
+      if (e.allRulesPassed && !e.adminGranted && !e.tradesFinished) {
+        getMeta(u.id).tradeAccess = true;
+        count++;
+      }
+    });
+    return { ok: true, count };
+  }, toast);
+  if (txRes.ok) toast(txRes.result.count > 0 ? `Granted trade access to ${txRes.result.count} eligible player(s)!` : "All eligible (3/3) players already have access.");
+  renderTabs();
+}
+
+async function adminRevokeAllTradeAccess() {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  if (!confirm("Lock trade access for ALL players? (Players will need access granted again to trade.)")) return;
+  const txRes = await runLeagueTransaction((st) => {
+    st.tradesAutoAllowEligible = false;
+    (st.users || []).filter(u => u.role === "player").forEach(u => {
+      getMeta(u.id).tradeAccess = false;
+    });
+    return { ok: true };
+  }, toast);
+  if (txRes.ok) toast("Trade access locked for all players.");
+  renderTabs();
+}
+
+async function adminToggleTradesAutoAllow() {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const txRes = await runLeagueTransaction((st) => {
+    st.tradesAutoAllowEligible = !st.tradesAutoAllowEligible;
+    return { ok: true, on: st.tradesAutoAllowEligible };
+  }, toast);
+  if (txRes.ok) toast(`Auto-allow eligible (3/3) players: ${txRes.result.on ? "ON" : "OFF"}.`);
+  renderTabs();
+}
+
+async function adminResetPlayerTrades(uid) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const u = getUser(uid);
+  if (!u) return;
+  if (!confirm(`Reset ${u.username}'s player-to-player trades back to ${MAX_PLAYER_TRADES}/${MAX_PLAYER_TRADES}?`)) return;
+  const txRes = await runLeagueTransaction(() => {
+    getMeta(uid).playerTradesUsed = 0;
+    return { ok: true };
+  }, toast);
+  if (txRes.ok) toast(`Reset ${u.username}'s player trades to ${MAX_PLAYER_TRADES}/${MAX_PLAYER_TRADES}.`);
+  renderTabs();
+}
+
+
+function _uiSetFreeAgentFilter(f) { setFreeAgentFilter(f, currentUser); }
+function _uiOnFreeAgentSearch(v) { onFreeAgentSearch(v, currentUser); }
+
+
+function openFinishTradeModal() {
+  if (!currentUser || currentUser.role === "admin") return;
+  const elig = getPlayerTradeEligibility(currentUser.id);
+  if (elig.tradesFinished) {
+    return toast("You have already finished trading and can't enter the Trade page again.");
+  }
+  const modal = document.getElementById("finishTradeModal");
+  const body = document.getElementById("finishTradeModalBody");
+  const passEl = document.getElementById("finishTradePass");
+  const errEl = document.getElementById("finishTradeErr");
+  const btn = document.getElementById("finishTradeConfirmBtn");
+  if (!modal || !body) return;
+
+  const pendingCount = (Array.isArray(state.tradeRequests) ? state.tradeRequests : [])
+    .filter(r => r.status === "pending" && (r.fromId === currentUser.id || r.toId === currentUser.id)).length;
+
+  const extraWarnings = [];
+  if (elig.openBenchSlots > 0) {
+    extraWarnings.push(`⚠️ You still have <strong>${elig.openBenchSlots} open slot${elig.openBenchSlots > 1 ? "s" : ""}</strong> from dropped Pokémon. You won't be able to claim replacements after finishing.`);
+  }
+  if (pendingCount > 0) {
+    extraWarnings.push(`⚠️ You have <strong>${pendingCount} pending player trade request${pendingCount > 1 ? "s" : ""}</strong> that will be cancelled automatically.`);
+  }
+
+  body.innerHTML = `
+    <div style="padding:12px 14px;border-radius:10px;background:rgba(244,63,94,0.12);border:1px solid rgba(244,63,94,0.4);color:#fecdd3;margin-bottom:10px;">
+      <strong>Warning:</strong> Once you confirm, you <strong>can't enter the Trade page again</strong>. Your roster (${elig.rosterCount}/${MAX_PICK_MONS} mons • ${elig.pointsSpent}/${BUDGET} pts spent) will be locked from all bench drops, claims, swaps, and player trades.
+    </div>
+    ${extraWarnings.length ? `<div style="padding:10px 12px;border-radius:10px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);color:#fde68a;font-size:0.82rem;display:grid;gap:6px;">${extraWarnings.join("<br>")}</div>` : ""}
+  `;
+  if (passEl) passEl.value = "";
+  if (errEl) errEl.textContent = "";
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "Confirm Finish Trade";
+  }
+  modal.classList.remove("hidden");
+  if (passEl) setTimeout(() => passEl.focus(), 50);
+}
+
+function closeFinishTradeModal() {
+  const modal = document.getElementById("finishTradeModal");
+  const passEl = document.getElementById("finishTradePass");
+  const errEl = document.getElementById("finishTradeErr");
+  if (modal) modal.classList.add("hidden");
+  if (passEl) passEl.value = "";
+  if (errEl) errEl.textContent = "";
+}
+
+let _finishingTrade = false;
+async function submitFinishTrade(e) {
+  if (e && e.preventDefault) e.preventDefault();
+  if (_finishingTrade) return;
+  if (!currentUser || currentUser.role === "admin") return;
+
+  const passEl = document.getElementById("finishTradePass");
+  const errEl = document.getElementById("finishTradeErr");
+  const btn = document.getElementById("finishTradeConfirmBtn");
+  const pass = passEl ? passEl.value : "";
+
+  if (!pass) {
+    if (errEl) errEl.textContent = "Please enter your password to confirm.";
+    if (passEl) passEl.focus();
+    return;
+  }
+
+  _finishingTrade = true;
+  if (errEl) errEl.textContent = "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Verifying...";
+  }
+
+  try {
+    const activeUser = getUser(currentUser.id) || currentUser;
+    const pwRes = await verifyPlayerPassword(activeUser, pass);
+    if (!pwRes.ok) {
+      if (errEl) errEl.textContent = pwRes.error || "Incorrect password.";
+      if (passEl) passEl.focus();
+      return;
+    }
+
+    if (btn) btn.textContent = "Locking Trades...";
+    const uid = currentUser.id;
+    const txRes = await runLeagueTransaction((st) => {
+      beginDeferredPings();
+      const m = getMeta(uid);
+      if (m.tradesFinished) {
+        return { ok: false, error: "You have already finished trading." };
+      }
+      const u = getUser(uid) || activeUser;
+      const g = Array.isArray(st.draftGroups) ? st.draftGroups.find(x => x.id === m.draftGroupId) : null;
+
+      m.tradesFinished = true;
+      m.tradesFinishedAt = Date.now();
+      m.tradeAccess = false;
+
+      let cancelledReqs = 0;
+      if (Array.isArray(st.tradeRequests)) {
+        st.tradeRequests.forEach(req => {
+          if (req.status === "pending" && (req.fromId === uid || req.toId === uid)) {
+            req.status = "cancelled";
+            req.resolvedAt = Date.now();
+            req.note = "Player finished trading";
+            cancelledReqs++;
+          }
+        });
+      }
+
+      const rosterCount = Array.isArray(m.roster) ? m.roster.length : 0;
+      const pointsSpent = m.pointsSpent || 0;
+      if (!Array.isArray(st.tradeHistory)) st.tradeHistory = [];
+      st.tradeHistory.unshift({
+        id: `tf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: "finish",
+        ts: Date.now(),
+        poolId: g ? g.id : null,
+        poolName: g ? g.name : "Unassigned",
+        playerId: uid,
+        playerName: u.username,
+        rosterCount,
+        pointsSpent,
+        cancelledReqs
+      });
+      if (st.tradeHistory.length > 200) st.tradeHistory.length = 200;
+
+      if (g) {
+        const mention = formatDiscordMention(u);
+        const key = `trade_finished_${g.id}_${uid}`;
+        postDiscordWebhook(g.id, {
+          content: `🔒 ${mention} finished trading! (Roster locked: ${rosterCount}/${MAX_PICK_MONS} mons • ${pointsSpent}/${BUDGET} pts)`,
+          embeds: [{
+            title: `🔒 Trades Finished — ${g.name}`,
+            color: 0xEF4444,
+            fields: [
+              { name: "Player", value: mention, inline: true },
+              { name: "Final Roster", value: `${rosterCount} / ${MAX_PICK_MONS}`, inline: true },
+              { name: "Points Spent", value: `${pointsSpent} / ${BUDGET} pts`, inline: true }
+            ],
+            footer: { text: `${g.name} • Trade Page Permanently Locked` },
+            timestamp: new Date().toISOString()
+          }]
+        }, key);
+      }
+
+      return { ok: true, rosterCount, pointsSpent };
+    }, toast);
+
+    if (txRes.ok) {
+      flushDeferredPings();
+      closeFinishTradeModal();
+      currentTab = "player_draft";
+      toast("Trade finished! You can't enter the Trade page again.");
+      renderTabs();
+    } else {
+      discardDeferredPings();
+      if (errEl) errEl.textContent = txRes.error || "Could not finish trading. Please try again.";
+    }
+  } finally {
+    _finishingTrade = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Confirm Finish Trade";
+    }
+  }
+}
+
+async function adminReopenPlayerTrades(uid) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  if (!(await requireAdminPassword("reopen a player's finished trade page"))) return;
+  const u = getUser(uid);
+  if (!u) return toast("Player not found.");
+  if (!confirm(`Reopen the Trade page for "${u.username}"? (They previously clicked Finish Trade.)`)) return;
+  const txRes = await runLeagueTransaction(() => {
+    const m = getMeta(uid);
+    m.tradesFinished = false;
+    m.tradesFinishedAt = null;
+    return { ok: true, username: u.username };
+  }, toast);
+  if (txRes.ok) toast(`Reopened Trade page for ${txRes.result.username}. (Grant access if needed.)`);
+  renderTabs();
+}
+
+Object.assign(window, {
+  openFinishTradeModal, closeFinishTradeModal, submitFinishTrade, adminReopenPlayerTrades,
+  previewDropFreeAgent, submitDropFreeAgent, previewClaimFreeAgent, submitClaimFreeAgent, selectFreeAgentForClaim,
+  setFreeAgentFilter: _uiSetFreeAgentFilter, onFreeAgentSearch: _uiOnFreeAgentSearch,
+  previewBenchTrade, submitBenchTrade,
+  onTradeTargetChange, previewPlayerTrade, submitPlayerTradeRequest,
+  acceptPlayerTrade, rejectPlayerTrade, cancelPlayerTrade,
+  adminTogglePlayerTradeAccess, adminGrantAllEligibleTrades,
+  adminRevokeAllTradeAccess, adminToggleTradesAutoAllow, adminResetPlayerTrades
+});

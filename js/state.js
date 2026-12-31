@@ -6,7 +6,9 @@ import {
   createUserWithEmailAndPassword,
   signInAnonymously,
   signOut,
-  onAuthStateChanged
+  onAuthStateChanged,
+  EmailAuthProvider,
+  reauthenticateWithCredential
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   firebaseConfig,
@@ -15,11 +17,13 @@ import {
   PLAYER_EMAIL_DOMAIN,
   STORAGE_KEY,
   MAX_PICK_MONS,
+  MIN_TRADE_MONS,
+  MAX_PLAYER_TRADES,
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=39";
-import { POKEMON_POOL } from "./pokemon.js?v=39";
+} from "./config.js?v=42";
+import { POKEMON_POOL } from "./pokemon.js?v=42";
 
 export function defaultState() {
   return {
@@ -41,7 +45,10 @@ export function defaultState() {
     currentWeek: 0,
     matchups: [],
     playoffs: null,
-    blockedUids: []
+    blockedUids: [],
+    tradeRequests: [],
+    tradeHistory: [],
+    tradesAutoAllowEligible: false
   };
 }
 
@@ -387,6 +394,35 @@ export async function claimTurnPingLock(groupId, pingKey) {
 }
 
 
+
+export async function releaseTurnPingLock(groupId, pingKey) {
+  if (!db || !leagueDocRef || !pingKey) return false;
+  if (auth && !auth.currentUser) {
+    try { await signInAnonymously(auth); } catch (e) {}
+  }
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(leagueDocRef);
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (!Array.isArray(data.draftGroups)) return;
+      const groups = data.draftGroups.map(x => ({ ...x }));
+      const idx = groups.findIndex(x => x.id === groupId);
+      if (idx === -1) return;
+      const g = groups[idx];
+      if (g.lastPingKey === pingKey) g.lastPingKey = null;
+      if (Array.isArray(g.sentWebhookKeys)) {
+        g.sentWebhookKeys = g.sentWebhookKeys.filter(k => k !== pingKey);
+      }
+      tx.update(leagueDocRef, { draftGroups: groups });
+    });
+    return true;
+  } catch (err) {
+    console.warn("releaseTurnPingLock failed:", err);
+    return false;
+  }
+}
+
 export async function markLastPingKeyInFirestore(groupId, pingKey) {
   if (!db || !leagueDocRef || !pingKey) return false;
   if (auth && !auth.currentUser) {
@@ -448,62 +484,165 @@ export async function savePlayerQueue(uid, queueArray, onError) {
   }
 }
 
-export async function runLeagueTransaction(mutatorFn, onError) {
-  if (!db || !leagueDocRef) {
-    const res = mutatorFn(state);
-    if (!res || !res.ok) {
-      if (res && res.error && onError) onError(res.error);
-      return { ok: false, error: res?.error || "Action aborted." };
-    }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    return { ok: true, result: res };
-  }
-  if (auth && !auth.currentUser) {
-    try { await signInAnonymously(auth); } catch (e) {}
-  }
-  const prevState = state;
-  let committedState = null;
-  let mutatorResult = null;
-  pendingSaves++;
-  try {
-    const ok = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(leagueDocRef);
-      const baseData = snap.exists() ? snap.data() : prevState;
-      const working = JSON.parse(JSON.stringify(baseData));
-      state = working;
-      mutatorResult = mutatorFn(working);
-      if (!mutatorResult || !mutatorResult.ok) {
-        return false;
+let _localTxChain = Promise.resolve();
+export function runLeagueTransaction(mutatorFn, onError) {
+  const exec = async () => {
+    if (!db || !leagueDocRef) {
+      const res = mutatorFn(state);
+      if (!res || !res.ok) {
+        if (res && res.error && onError) onError(res.error);
+        return { ok: false, error: res?.error || "Action aborted." };
       }
-      const clean = JSON.parse(JSON.stringify(working));
-      if (!Array.isArray(clean.users) || clean.users.length === 0) {
-        mutatorResult = { ok: false, error: "Save blocked to protect players (user list is empty)." };
-        return false;
-      }
-      tx.update(leagueDocRef, {
-        draftGroups: clean.draftGroups,
-        playersMeta: clean.playersMeta
-      });
-      committedState = clean;
-      return true;
-    });
-    if (ok && committedState) {
-      state = committedState;
-      lastLocalSaveTs = Date.now();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      return { ok: true, result: mutatorResult };
-    } else {
-      state = prevState;
-      if (mutatorResult && mutatorResult.error && onError) onError(mutatorResult.error);
-      return { ok: false, error: mutatorResult?.error || null };
+      return { ok: true, result: res };
     }
+    if (auth && !auth.currentUser) {
+      try { await signInAnonymously(auth); } catch (e) {}
+    }
+    const prevState = state;
+    let committedState = null;
+    let mutatorResult = null;
+    pendingSaves++;
+    try {
+      const ok = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(leagueDocRef);
+        const baseData = snap.exists() ? snap.data() : prevState;
+        const working = JSON.parse(JSON.stringify(baseData));
+        if (!Array.isArray(working.tradeRequests)) working.tradeRequests = [];
+        if (!Array.isArray(working.tradeHistory)) working.tradeHistory = [];
+        if (typeof working.tradesAutoAllowEligible !== "boolean") working.tradesAutoAllowEligible = false;
+        state = working;
+        mutatorResult = mutatorFn(working);
+        if (!mutatorResult || !mutatorResult.ok) {
+          return false;
+        }
+        const clean = JSON.parse(JSON.stringify(working));
+        if (!Array.isArray(clean.users) || clean.users.length === 0) {
+          mutatorResult = { ok: false, error: "Save blocked to protect players (user list is empty)." };
+          return false;
+        }
+        tx.update(leagueDocRef, {
+          draftGroups: clean.draftGroups,
+          playersMeta: clean.playersMeta,
+          tradeRequests: Array.isArray(clean.tradeRequests) ? clean.tradeRequests : [],
+          tradeHistory: Array.isArray(clean.tradeHistory) ? clean.tradeHistory : [],
+          tradesAutoAllowEligible: !!clean.tradesAutoAllowEligible
+        });
+        committedState = clean;
+        return true;
+      });
+      if (ok && committedState) {
+        state = committedState;
+        lastLocalSaveTs = Date.now();
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        return { ok: true, result: mutatorResult };
+      } else {
+        state = prevState;
+        if (mutatorResult && mutatorResult.error && onError) onError(mutatorResult.error);
+        return { ok: false, error: mutatorResult?.error || null };
+      }
+    } catch (err) {
+      state = prevState;
+      console.error("League transaction error:", err);
+      const code = err?.code ? ` (${err.code})` : "";
+      if (onError) onError(`Firebase sync error${code} — please try again.`);
+      return { ok: false, error: err?.message || "Transaction failed" };
+    } finally {
+      pendingSaves = Math.max(0, pendingSaves - 1);
+    }
+  };
+  const next = _localTxChain.then(exec, exec);
+  _localTxChain = next.catch(() => {});
+  return next;
+}
+
+export async function verifyPlayerPassword(userObj, password) {
+  if (!userObj) return { ok: false, error: "Player session not found." };
+  if (!password || String(password).length === 0) return { ok: false, error: "Please enter your password." };
+  // Admin-created or Admin-reset accounts store an explicit override password
+  if (userObj.password) {
+    return password === userObj.password
+      ? { ok: true }
+      : { ok: false, error: "Incorrect password." };
+  }
+  if (!auth) return { ok: true };
+  try {
+    const email = usernameToPlayerEmail(userObj.username);
+    if (auth.currentUser && !auth.currentUser.isAnonymous && auth.currentUser.email === email) {
+      const cred = EmailAuthProvider.credential(email, password);
+      await reauthenticateWithCredential(auth.currentUser, cred);
+      return { ok: true };
+    }
+    const res = await signInWithEmailAndPassword(auth, email, password);
+    if (userObj.authUid && res.user.uid !== userObj.authUid) {
+      return { ok: false, error: "Account mismatch. Please sign out and sign in again." };
+    }
+    return { ok: true };
   } catch (err) {
-    state = prevState;
-    console.error("League transaction error:", err);
-    const code = err?.code ? ` (${err.code})` : "";
-    if (onError) onError(`Firebase sync error${code} — please try again.`);
-    return { ok: false, error: err?.message || "Transaction failed" };
-  } finally {
-    pendingSaves = Math.max(0, pendingSaves - 1);
+    const code = err?.code || "";
+    if (code === "auth/wrong-password" || code === "auth/invalid-credential" || code === "auth/invalid-login-credentials") {
+      return { ok: false, error: "Incorrect password." };
+    }
+    if (code === "auth/too-many-requests") {
+      return { ok: false, error: "Too many failed attempts. Try again shortly." };
+    }
+    console.warn("Player password verify error:", err);
+    return { ok: false, error: `Could not verify password${code ? ` (${code})` : ""}.` };
   }
 }
+
+export function getPlayerTradeEligibility(uid, cachedMinCostByPool = null) {
+  const m = getMeta(uid);
+  const g = Array.isArray(state.draftGroups) ? state.draftGroups.find(x => x.id === m.draftGroupId) : null;
+  const roster = Array.isArray(m.roster) ? m.roster : [];
+  const rosterCount = roster.length;
+  const pointsSpent = m.pointsSpent || 0;
+  const budgetLeft = BUDGET - pointsSpent;
+  const poolClosed = !!(g && g.draftComplete);
+  const rosterOk = rosterCount >= MIN_TRADE_MONS && rosterCount <= MAX_PICK_MONS;
+  let minAvail = Infinity;
+  if (g) {
+    if (cachedMinCostByPool && cachedMinCostByPool[g.id] !== undefined) {
+      minAvail = cachedMinCostByPool[g.id];
+    } else {
+      minAvail = getMinAvailableCost(g.id);
+      if (cachedMinCostByPool) cachedMinCostByPool[g.id] = minAvail;
+    }
+  }
+  const budgetComplete = pointsSpent >= BUDGET || (g ? !canPlayerDraftMore(g.id, uid, minAvail) : false);
+  const allRulesPassed = budgetComplete && rosterOk && poolClosed;
+  const rulesPassedCount = (budgetComplete ? 1 : 0) + (rosterOk ? 1 : 0) + (poolClosed ? 1 : 0);
+  const playerTradesUsed = m.playerTradesUsed || 0;
+  const playerTradesLeft = Math.max(0, MAX_PLAYER_TRADES - playerTradesUsed);
+  const benchTradesUsed = m.benchTradesUsed || 0;
+  const openBenchSlots = m.openBenchSlots || 0;
+  const tradesFinished = !!m.tradesFinished;
+  const tradesFinishedAt = m.tradesFinishedAt || null;
+  const adminGranted = !!m.tradeAccess;
+  const autoUnlocked = !!state.tradesAutoAllowEligible && (allRulesPassed || benchTradesUsed > 0 || playerTradesUsed > 0 || openBenchSlots > 0);
+  const canTrade = !tradesFinished && (adminGranted || autoUnlocked);
+  return {
+    g,
+    poolId: g ? g.id : null,
+    poolName: g ? g.name : "Unassigned",
+    rosterCount,
+    pointsSpent,
+    budgetLeft,
+    poolClosed,
+    rosterOk,
+    budgetComplete,
+    allRulesPassed,
+    rulesPassedCount,
+    adminGranted,
+    autoUnlocked,
+    canTrade,
+    playerTradesUsed,
+    playerTradesLeft,
+    benchTradesUsed,
+    openBenchSlots,
+    tradesFinished,
+    tradesFinishedAt,
+    minAvail
+  };
+}
+

@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, ROSTER_SLOTS } from "./config.js?v=39";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=39";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getMinAvailableCost } from "./state.js?v=39";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=42";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=42";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=42";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -299,13 +299,13 @@ export function viewPlayerDraft(el, currentUser) {
           <h2>My Draft Queue (Max 15 Slots)</h2>
           <div class="card-sub">When your turn timer starts, your #1 queued Pokémon is auto-drafted immediately with no password needed. Remaining queued Pokémon stay in place and taken ones vanish automatically.</div>
         </div>
-        <span class="badge b-purple mono">${((m.queue || []).filter(n => !getDraftedInPool(g.id).has(n.toLowerCase()))).length} / 15</span>
+        <span class="badge b-purple mono">${((m.queue || []).filter(n => { const s = String(n || "").trim().toLowerCase(); return s && !getDraftedInPool(g.id).has(s); })).length} / 15</span>
       </div>
       <div class="queue-add-row">
         <input id="queueInput" list="queueMonList" placeholder="Search & add Pokémon to queue..." />
         <datalist id="queueMonList">${(() => {
           const _taken = getDraftedInPool(g.id);
-          const _inQ = new Set((m.queue || []).map(x => x.toLowerCase()));
+          const _inQ = new Set((m.queue || []).map(x => String(x || "").trim().toLowerCase()).filter(Boolean));
           return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase()) && !_inQ.has(p.name.toLowerCase()))
             .map(p => `<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join("");
         })()}</datalist>
@@ -314,7 +314,7 @@ export function viewPlayerDraft(el, currentUser) {
       <div class="queue-list">
         ${(() => {
           const _taken = getDraftedInPool(g.id);
-          const q = (m.queue || []).filter(n => !_taken.has(n.toLowerCase()));
+          const q = (m.queue || []).map(n => String(n || "").trim()).filter(n => n && !_taken.has(n.toLowerCase()));
           if (!q.length) return `<div style="padding:14px;text-align:center;color:var(--text-dim);font-size:0.86rem;">Your queue is empty. Add up to 15 backup Pokémon in priority order.</div>`;
           return q.map((name, i) => {
             const pObj = POKEMON_POOL.find(x => x.name.toLowerCase() === name.toLowerCase());
@@ -546,4 +546,427 @@ export function renderPlayersPicksCards() {
       </div>
     `;
   }).join("");
+}
+
+
+function _fmtTradeTime(ts) {
+  if (!ts) return "-";
+  try {
+    return new Date(ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  } catch { return "-"; }
+}
+
+function _renderTradeHistoryTable(list) {
+  if (!list.length) return `<div class="card-sub" style="padding:12px 0;">No completed trades yet.</div>`;
+  return `<div class="table-wrap"><table>
+    <thead><tr><th>Time</th><th>Type</th><th>Details</th><th>Budget Impact</th></tr></thead>
+    <tbody>${list.map(h => {
+      if (h.type === "finish") {
+        return `<tr>
+          <td style="font-size:0.78rem;color:var(--text-dim);">${_fmtTradeTime(h.ts)}</td>
+          <td><span class="badge b-red">🔒 Finished</span> <span style="font-size:0.75rem;color:var(--text-dim);">${h.poolName || ""}</span></td>
+          <td><strong>${h.playerName}</strong> permanently locked their Trade page</td>
+          <td class="mono" style="font-size:0.8rem;">${h.rosterCount}/${MAX_PICK_MONS} mons • ${h.pointsSpent}/${BUDGET} pts</td>
+        </tr>`;
+      }
+      if (h.type === "drop") {
+        return `<tr>
+          <td style="font-size:0.78rem;color:var(--text-dim);">${_fmtTradeTime(h.ts)}</td>
+          <td><span class="badge b-amber">Drop</span> <span style="font-size:0.75rem;color:var(--text-dim);">${h.poolName || ""}</span></td>
+          <td><strong>${h.playerName}</strong> released <strong>${h.outMon}</strong> (${h.outPts}p) → Free-Agent Pool</td>
+          <td class="mono" style="font-size:0.8rem;">${h.oldSpent}→${h.newSpent}/100 <span class="badge b-green">+${h.outPts}p freed</span></td>
+        </tr>`;
+      }
+      if (h.type === "claim") {
+        return `<tr>
+          <td style="font-size:0.78rem;color:var(--text-dim);">${_fmtTradeTime(h.ts)}</td>
+          <td><span class="badge b-green">Claim ${h.fcfsSeq ? "#" + h.fcfsSeq : "FCFS"}</span> <span style="font-size:0.75rem;color:var(--text-dim);">${h.poolName || ""}</span></td>
+          <td><strong>${h.playerName}</strong> claimed <strong>${h.inMon}</strong> (${h.inPts}p) from Free-Agent Pool</td>
+          <td class="mono" style="font-size:0.8rem;">${h.oldSpent}→${h.newSpent}/100 <span class="badge b-amber">-${h.inPts}p used</span></td>
+        </tr>`;
+      }
+      if (h.type === "bench") {
+        const diff = h.outPts - h.inPts;
+        const deltaBadge = diff === 0 ? `<span class="badge b-blue">±0p</span>` : (diff > 0 ? `<span class="badge b-green">+${diff}p freed</span>` : `<span class="badge b-amber">-${Math.abs(diff)}p used</span>`);
+        return `<tr>
+          <td style="font-size:0.78rem;color:var(--text-dim);">${_fmtTradeTime(h.ts)}</td>
+          <td><span class="badge b-blue">Bench</span> <span style="font-size:0.75rem;color:var(--text-dim);">${h.poolName || ""}</span></td>
+          <td><strong>${h.playerName}</strong>: ${h.outMon} (${h.outPts}p) → <strong>${h.inMon}</strong> (${h.inPts}p)</td>
+          <td class="mono" style="font-size:0.8rem;">${h.oldSpent}→${h.newSpent}/100 ${deltaBadge}</td>
+        </tr>`;
+      }
+      const fDiff = h.givePts - h.wantPts;
+      const tDiff = h.wantPts - h.givePts;
+      const fmtD = (d) => d === 0 ? "±0p" : (d > 0 ? `+${d}p` : `-${Math.abs(d)}p`);
+      return `<tr>
+        <td style="font-size:0.78rem;color:var(--text-dim);">${_fmtTradeTime(h.ts)}</td>
+        <td><span class="badge b-purple">Player</span></td>
+        <td><strong>${h.fromName}</strong> (${h.giveMon} ${h.givePts}p) ⇄ <strong>${h.toName}</strong> (${h.wantMon} ${h.wantPts}p)</td>
+        <td class="mono" style="font-size:0.78rem;">${h.fromName}: ${h.fromOldSpent}→${h.fromNewSpent} (${fmtD(fDiff)})<br>${h.toName}: ${h.toOldSpent}→${h.toNewSpent} (${fmtD(tDiff)})</td>
+      </tr>`;
+    }).join("")}</tbody>
+  </table></div>`;
+}
+
+
+let _faFilter = "all";
+let _faSearch = "";
+
+export function setFreeAgentFilter(mode, currentUser) {
+  _faFilter = mode || "all";
+  ["all", "affordable", "dropped"].forEach(k => {
+    const b = document.getElementById(`faFilt_${k}`);
+    if (b) b.className = "btn btn-sm " + (_faFilter === k ? "btn-success" : "btn-secondary");
+  });
+  renderFreeAgentRows(currentUser);
+}
+
+export function onFreeAgentSearch(val, currentUser) {
+  _faSearch = String(val || "");
+  renderFreeAgentRows(currentUser);
+}
+
+export function renderFreeAgentRows(currentUser) {
+  const tbody = document.getElementById("faPoolTbody");
+  if (!tbody || !currentUser || currentUser.role === "admin") return;
+  const elig = getPlayerTradeEligibility(currentUser.id);
+  const g = elig.g;
+  if (!g) { tbody.innerHTML = ""; return; }
+  const takenSet = getDraftedInPool(g.id);
+  const droppedMap = new Map();
+  if (Array.isArray(g.recentlyDropped)) {
+    g.recentlyDropped.forEach(d => {
+      const k = String(d.name || "").toLowerCase();
+      if (k && !droppedMap.has(k) && !takenSet.has(k)) droppedMap.set(k, d);
+    });
+  }
+  const q = _faSearch.trim().toLowerCase();
+  const list = POKEMON_POOL
+    .filter(p => !takenSet.has(p.name.toLowerCase()))
+    .filter(p => !q || p.name.toLowerCase().includes(q) || p.types.toLowerCase().includes(q))
+    .filter(p => {
+      if (_faFilter === "affordable") return p.points <= elig.budgetLeft;
+      if (_faFilter === "dropped") return droppedMap.has(p.name.toLowerCase());
+      return true;
+    })
+    .sort((a, b) => {
+      const ad = droppedMap.has(a.name.toLowerCase()) ? 1 : 0;
+      const bd = droppedMap.has(b.name.toLowerCase()) ? 1 : 0;
+      if (bd !== ad) return bd - ad;
+      return b.points - a.points || a.name.localeCompare(b.name);
+    });
+  const countEl = document.getElementById("faPoolCount");
+  if (countEl) countEl.textContent = `${list.length} shown`;
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-dim);padding:16px;">No free agents match your filter.</td></tr>`;
+    return;
+  }
+  const canPickAny = elig.canTrade && elig.rosterCount < MAX_PICK_MONS;
+  tbody.innerHTML = list.slice(0, 120).map(p => {
+    const drop = droppedMap.get(p.name.toLowerCase());
+    const affordable = p.points <= elig.budgetLeft;
+    const safeName = p.name.replace(/'/g, "\\'");
+    return `<tr>
+      <td><div style="display:flex;align-items:center;gap:8px;">${spriteImg(p.name, "sprite-sm")}<strong>${p.name}</strong>${drop ? `<span class="badge b-amber" style="font-size:0.65rem;">DROPPED by ${drop.byName}</span>` : ""}</div></td>
+      <td class="mono"><span class="badge ${affordable ? "b-green" : "b-blue"}">${p.points}p</span></td>
+      <td>${renderTypes(p.types)}</td>
+      <td>${canPickAny && affordable ? `<button class="btn btn-success btn-sm" onclick="selectFreeAgentForClaim('${safeName}')">Claim</button>` : `<span style="font-size:0.75rem;color:var(--text-dim);">${!elig.canTrade ? "Locked" : (elig.rosterCount >= MAX_PICK_MONS ? "Drop 1st" : "Need pts")}</span>`}</td>
+    </tr>`;
+  }).join("");
+}
+
+export function viewTrades(el, currentUser) {
+  const players = getPlayers();
+  const minCostCache = {};
+  const tradeRequests = Array.isArray(state.tradeRequests) ? state.tradeRequests : [];
+  const tradeHistory = Array.isArray(state.tradeHistory) ? state.tradeHistory : [];
+  const pendingReqs = tradeRequests.filter(r => r.status === "pending");
+
+  // ================= ADMIN TRADES CONSOLE =================
+  if (currentUser.role === "admin") {
+    const rows = players.map(u => ({ user: u, elig: getPlayerTradeEligibility(u.id, minCostCache) }))
+      .sort((a, b) => (a.elig.poolId || 99) - (b.elig.poolId || 99) || a.user.username.localeCompare(b.user.username));
+    const eligibleCount = rows.filter(r => r.elig.allRulesPassed).length;
+    const accessCount = rows.filter(r => r.elig.canTrade).length;
+    const finishedCount = rows.filter(r => r.elig.tradesFinished).length;
+
+    el.innerHTML = `
+      <div class="grid-4">
+        <div class="kpi"><div class="kpi-label">Eligible (3/3 Rules)</div><div class="kpi-val">${eligibleCount} <span style="font-size:1rem;color:var(--text-dim);">/ ${players.length}</span></div></div>
+        <div class="kpi"><div class="kpi-label">Access Granted</div><div class="kpi-val">${accessCount}</div><div class="card-sub">${finishedCount} finished &amp; locked</div></div>
+        <div class="kpi"><div class="kpi-label">Pending Requests</div><div class="kpi-val">${pendingReqs.length}</div></div>
+        <div class="kpi"><div class="kpi-label">Completed Trades</div><div class="kpi-val">${tradeHistory.length}</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>🔁 Admin — Trade Access Controls</h2>
+            <div class="card-sub">3 Rules: (1) Budget Completed, (2) ${MIN_TRADE_MONS}–${MAX_PICK_MONS} Pokémon, (3) Pool Closed. Bench trades are unlimited; Player-to-Player trades are ${MAX_PLAYER_TRADES} each.</div>
+          </div>
+          <span class="badge ${state.tradesAutoAllowEligible ? "b-green" : "b-amber"}">${state.tradesAutoAllowEligible ? "AUTO-ALLOW: ON" : "APPROVAL REQUIRED"}</span>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button class="btn btn-success btn-sm" onclick="adminGrantAllEligibleTrades()">✅ Grant Access to All Eligible (3/3)</button>
+          <button class="btn ${state.tradesAutoAllowEligible ? "btn-warning" : "btn-purple"} btn-sm" onclick="adminToggleTradesAutoAllow()">${state.tradesAutoAllowEligible ? "Switch to Manual Approval" : "Auto-Allow 3/3 Players"}</button>
+          <button class="btn btn-danger btn-sm" onclick="adminRevokeAllTradeAccess()">🔒 Lock All Trades</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h2>Player Eligibility &amp; Access (${rows.length})</h2></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Player</th><th>Pool Closed?</th><th>Budget</th><th>Roster (8–10)</th><th>Rules</th><th>P2P Left</th><th>Bench</th><th>Access</th><th>Action</th></tr></thead>
+          <tbody>${rows.map(({ user, elig }) => {
+            const bNote = elig.pointsSpent >= BUDGET ? "Full" : (elig.budgetComplete ? "Maxed" : `${elig.budgetLeft}p left`);
+            return `<tr>
+              <td><strong>${user.username}</strong></td>
+              <td>${elig.poolName} ${elig.poolClosed ? '<span class="badge b-green">✅ Closed</span>' : '<span class="badge b-amber">⏳ Open</span>'}</td>
+              <td class="mono">${elig.pointsSpent}/${BUDGET} ${elig.budgetComplete ? '<span class="badge b-green">✅</span>' : `<span class="badge b-red">❌ ${bNote}</span>`}</td>
+              <td class="mono">${elig.rosterCount}/${MAX_PICK_MONS} ${elig.rosterOk ? '<span class="badge b-green">✅</span>' : '<span class="badge b-red">❌</span>'}${elig.openBenchSlots > 0 ? ` <span class="badge b-amber">+${elig.openBenchSlots} open</span>` : ""}</td>
+              <td><span class="badge ${elig.allRulesPassed ? "b-green" : "b-blue"}">${elig.rulesPassedCount}/3</span></td>
+              <td class="mono">${elig.playerTradesLeft}/${MAX_PLAYER_TRADES}</td>
+              <td class="mono">${elig.benchTradesUsed}</td>
+              <td>${elig.tradesFinished
+                ? `<span class="badge b-red" title="Finished ${_fmtTradeTime(elig.tradesFinishedAt)}">🔒 Finished</span>`
+                : (elig.canTrade ? (elig.adminGranted ? '<span class="badge b-green">✅ Allowed</span>' : '<span class="badge b-purple">✅ Auto</span>') : '<span class="badge b-red">🔒 Locked</span>')}</td>
+              <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
+                ${elig.tradesFinished
+                  ? `<button class="btn btn-secondary btn-sm" onclick="adminReopenPlayerTrades('${user.id}')">Reopen</button>`
+                  : (elig.adminGranted
+                    ? `<button class="btn btn-danger btn-sm" onclick="adminTogglePlayerTradeAccess('${user.id}', false)">Revoke</button>`
+                    : `<button class="btn btn-success btn-sm" onclick="adminTogglePlayerTradeAccess('${user.id}', true)">Grant Access</button>`)}
+                ${elig.playerTradesUsed > 0 ? `<button class="btn btn-secondary btn-sm" onclick="adminResetPlayerTrades('${user.id}')">Reset P2P</button>` : ""}
+              </div></td>
+            </tr>`;
+          }).join("")}</tbody>
+        </table></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h2>Pending Player Trade Requests (${pendingReqs.length})</h2></div>
+        ${pendingReqs.length ? `<div class="table-wrap"><table>
+          <thead><tr><th>Sent</th><th>From</th><th>Gives</th><th>To</th><th>Wants</th><th>Action</th></tr></thead>
+          <tbody>${pendingReqs.map(r => `<tr>
+            <td style="font-size:0.78rem;color:var(--text-dim);">${_fmtTradeTime(r.createdAt)}</td>
+            <td><strong>${r.fromName}</strong></td>
+            <td>${r.giveMon} (${r.givePts}p)</td>
+            <td><strong>${r.toName}</strong></td>
+            <td>${r.wantMon} (${r.wantPts}p)</td>
+            <td><button class="btn btn-danger btn-sm" onclick="cancelPlayerTrade('${r.id}')">Cancel</button></td>
+          </tr>`).join("")}</tbody>
+        </table></div>` : `<div class="card-sub">No pending trade requests.</div>`}
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h2>All Trade History (${tradeHistory.length})</h2></div>
+        ${_renderTradeHistoryTable(tradeHistory)}
+      </div>`;
+    return;
+  }
+
+  // ================= PLAYER TRADES VIEW =================
+  const elig = getPlayerTradeEligibility(currentUser.id, minCostCache);
+  if (elig.tradesFinished) {
+    el.innerHTML = `<div class="card" style="text-align:center;border-color:rgba(244,63,94,0.45);padding:34px 20px;">
+      <div style="font-size:2.2rem;margin-bottom:8px;">🔒</div>
+      <h2 style="color:#fda4af;margin-bottom:8px;">You can't enter the Trade page again</h2>
+      <p class="card-sub" style="max-width:460px;margin:0 auto;">You finished trading${elig.tradesFinishedAt ? ` on ${_fmtTradeTime(elig.tradesFinishedAt)}` : ""}. Your roster (${elig.rosterCount}/${MAX_PICK_MONS} Pokémon • ${elig.pointsSpent}/${BUDGET} pts spent) is permanently locked for trades.</p>
+    </div>`;
+    return;
+  }
+  const myM = getMeta(currentUser.id);
+  const myRoster = Array.isArray(myM.roster) ? myM.roster : [];
+  const g = elig.g;
+  const takenSet = g ? getDraftedInPool(g.id) : new Set();
+  const freeAgents = g
+    ? POKEMON_POOL.filter(p => !takenSet.has(p.name.toLowerCase())).sort((a, b) => b.points - a.points || a.name.localeCompare(b.name))
+    : [];
+  const eligibleTargets = players
+    .filter(p => p.id !== currentUser.id)
+    .map(p => ({ user: p, e: getPlayerTradeEligibility(p.id, minCostCache) }))
+    .filter(x => x.e.canTrade && x.e.playerTradesLeft > 0);
+
+  const incoming = pendingReqs.filter(r => r.toId === currentUser.id);
+  const outgoing = pendingReqs.filter(r => r.fromId === currentUser.id);
+  const myHistory = tradeHistory.filter(h => h.playerId === currentUser.id || h.fromId === currentUser.id || h.toId === currentUser.id);
+
+  el.innerHTML = `
+    <div class="grid-4">
+      <div class="kpi"><div class="kpi-label">Trade Access</div><div class="kpi-val" style="font-size:1.3rem;">${elig.canTrade ? '<span style="color:#6ee7b7;">✅ UNLOCKED</span>' : '<span style="color:#fda4af;">🔒 LOCKED</span>'}</div></div>
+      <div class="kpi"><div class="kpi-label">Budget Left</div><div class="kpi-val">${elig.budgetLeft} <span style="font-size:1rem;color:var(--text-dim);">pts</span></div><div class="kpi-bar"><span style="width:${Math.min(100, elig.budgetLeft)}%;"></span></div></div>
+      <div class="kpi"><div class="kpi-label">Roster Size</div><div class="kpi-val">${elig.rosterCount} <span style="font-size:1rem;color:var(--text-dim);">/ ${MAX_PICK_MONS}</span></div>${elig.openBenchSlots > 0 ? `<div class="card-sub" style="color:#fcd34d;">${elig.openBenchSlots} open slot${elig.openBenchSlots > 1 ? "s" : ""} from drop</div>` : ""}</div>
+      <div class="kpi"><div class="kpi-label">Player Trades Left</div><div class="kpi-val">${elig.playerTradesLeft} <span style="font-size:1rem;color:var(--text-dim);">/ ${MAX_PLAYER_TRADES}</span></div><div class="card-sub">Bench trades: Unlimited (${elig.benchTradesUsed} used)</div></div>
+    </div>
+
+    <div class="card" style="border-color:${elig.canTrade ? "rgba(16,185,129,0.4)" : "rgba(245,158,11,0.4)"};">
+      <div class="card-header">
+        <div>
+          <h2>Trade Eligibility — 3 Rules</h2>
+          <div class="card-sub">${elig.canTrade ? "Your trade access is active! You can do unlimited Bench Trades and up to 3 Player-to-Player Trades." : "Complete all 3 rules below and wait for Admin to grant trade access."}</div>
+        </div>
+        <span class="badge ${elig.canTrade ? "b-green" : "b-amber"}">${elig.rulesPassedCount}/3 Rules • ${elig.canTrade ? "ACCESS GRANTED" : "WAITING"}</span>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        <div class="badge ${elig.budgetComplete ? "b-green" : "b-red"}" style="padding:8px 12px;font-size:0.82rem;">1. Budget Completed: ${elig.pointsSpent}/${BUDGET} pts ${elig.budgetComplete ? "✅" : "❌"}</div>
+        <div class="badge ${elig.rosterOk ? "b-green" : "b-red"}" style="padding:8px 12px;font-size:0.82rem;">2. ${MIN_TRADE_MONS}–${MAX_PICK_MONS} Pokémon: ${elig.rosterCount} mons ${elig.rosterOk ? "✅" : "❌"}</div>
+        <div class="badge ${elig.poolClosed ? "b-green" : "b-red"}" style="padding:8px 12px;font-size:0.82rem;">3. Pool Closed (${elig.poolName}): ${elig.poolClosed ? "✅" : "❌"}</div>
+        <div class="badge ${elig.canTrade ? "b-green" : "b-amber"}" style="padding:8px 12px;font-size:0.82rem;">Admin Permission: ${elig.canTrade ? "✅ Granted" : "⏳ Pending"}</div>
+      </div>
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(148,163,184,0.18);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+        <div class="card-sub">Done with all your trades? Click <strong>Finish Trade</strong> to lock your roster permanently (you can't enter the Trade page again).</div>
+        <button class="btn btn-danger btn-sm" onclick="openFinishTradeModal()">🔒 Finish Trade</button>
+      </div>
+    </div>
+
+    ${(incoming.length || outgoing.length) ? `<div class="card" style="border-color:rgba(56,189,248,0.4);">
+      <div class="card-header"><h2>Pending Player Trade Requests</h2><span class="badge b-blue">${incoming.length} Incoming • ${outgoing.length} Outgoing</span></div>
+      ${incoming.map(r => {
+        const myNew = (elig.pointsSpent) - r.wantPts + r.givePts;
+        const fM = getMeta(r.fromId);
+        const fNew = (fM.pointsSpent || 0) - r.givePts + r.wantPts;
+        const myDiff = r.wantPts - r.givePts;
+        const fmtD = (d) => d === 0 ? "±0p" : (d > 0 ? `+${d}p freed` : `-${Math.abs(d)}p used`);
+        return `<div style="padding:12px;margin-bottom:10px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid rgba(56,189,248,0.35);">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <div><strong>${r.fromName}</strong> offers <strong>${r.giveMon}</strong> (${r.givePts}p) ⇄ your <strong>${r.wantMon}</strong> (${r.wantPts}p)</div>
+            <span class="badge b-blue">Incoming</span>
+          </div>
+          <div style="font-size:0.8rem;color:var(--text-dim);margin-bottom:10px;">Your budget: ${elig.pointsSpent}→${myNew}/100 (${fmtD(myDiff)}) • ${r.fromName}: ${fM.pointsSpent || 0}→${fNew}/100</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <input id="tradeAcceptPass_${r.id}" type="password" placeholder="Enter your password to accept" style="max-width:240px;padding:7px 10px;border-radius:8px;background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.3);color:#f8fafc;" />
+            <button class="btn btn-success btn-sm" ${elig.canTrade && elig.playerTradesLeft > 0 ? "" : "disabled"} onclick="acceptPlayerTrade('${r.id}')">Accept Trade</button>
+            <button class="btn btn-danger btn-sm" onclick="rejectPlayerTrade('${r.id}')">Reject</button>
+          </div>
+        </div>`;
+      }).join("")}
+      ${outgoing.map(r => `<div style="padding:10px 12px;margin-bottom:8px;border-radius:10px;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.25);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div><span class="badge b-amber">Waiting for ${r.toName}</span> Your <strong>${r.giveMon}</strong> (${r.givePts}p) ⇄ ${r.toName}'s <strong>${r.wantMon}</strong> (${r.wantPts}p)</div>
+        <button class="btn btn-secondary btn-sm" onclick="cancelPlayerTrade('${r.id}')">Cancel Request</button>
+      </div>`).join("")}
+    </div>` : ""}
+
+    <div class="card" style="border-color:rgba(16,185,129,0.4);">
+      <div class="card-header">
+        <div>
+          <h2>⚡ Free-Agent Pool — Drop &amp; Claim (First-Come, First-Served)</h2>
+          <div class="card-sub">Drop a Pokémon into ${elig.poolName} to immediately free its points in your budget. Any replacement you claim is locked atomically — if two players want the same Pokémon, whoever submits first gets it and the other picks from the remaining pool.</div>
+        </div>
+        <span class="badge b-green">FCFS Priority</span>
+      </div>
+      ${elig.canTrade ? `
+        <div class="grid-2">
+          <div style="padding:14px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(245,158,11,0.3);">
+            <h3 style="margin:0 0 8px 0;font-size:1rem;">1. Drop Pokémon to Pool</h3>
+            <div class="card-sub" style="margin-bottom:10px;">Releases your Pokémon back to the free-agent pool and frees up its exact points in your budget right away.</div>
+            <div class="form-group"><label>Pokémon to Release</label>
+              <select id="faDropSel" onchange="previewDropFreeAgent()" style="width:100%;padding:9px 10px;border-radius:8px;background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;">
+                <option value="">— Choose Pokémon to drop —</option>
+                ${myRoster.map(r => `<option value="${r.name}">${r.name} (${r.points} pts)</option>`).join("")}
+              </select>
+            </div>
+            <div id="faDropPreview"></div>
+            <div class="form-group" style="margin-top:10px;"><label>Confirm Your Password</label><input id="faDropPass" type="password" placeholder="Enter your password" /></div>
+            <button id="faDropBtn" class="btn btn-warning btn-block" disabled onclick="submitDropFreeAgent()">Drop to Free-Agent Pool</button>
+          </div>
+          <div style="padding:14px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(16,185,129,0.3);">
+            <h3 style="margin:0 0 8px 0;font-size:1rem;">2. Claim Replacement Pokémon</h3>
+            <div class="card-sub" style="margin-bottom:10px;">Budget left: <strong>${elig.budgetLeft} pts</strong> • Open slots: <strong>${MAX_PICK_MONS - elig.rosterCount}</strong> (max ${MAX_PICK_MONS}). First submission wins!</div>
+            <div class="form-group"><label>Choose Available Free Agent (${freeAgents.length} left)</label>
+              <select id="faClaimSel" onchange="previewClaimFreeAgent()" style="width:100%;padding:9px 10px;border-radius:8px;background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;">
+                <option value="">— Choose replacement Pokémon —</option>
+                ${freeAgents.map(p => `<option value="${p.name}">${p.name} (${p.points} pts • ${p.types})</option>`).join("")}
+              </select>
+            </div>
+            <div id="faClaimPreview"></div>
+            <div class="form-group" style="margin-top:10px;"><label>Confirm Your Password</label><input id="faClaimPass" type="password" placeholder="Enter your password" /></div>
+            <button id="faClaimBtn" class="btn btn-success btn-block" disabled onclick="submitClaimFreeAgent()">Claim Replacement (First-Come)</button>
+          </div>
+        </div>
+      ` : `<div class="card-sub" style="padding:14px;text-align:center;">🔒 Locked until all 3 rules pass and Admin grants trade access.</div>`}
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div><h2>Instant 1-for-1 Bench Swap</h2><div class="card-sub">Swap 1 of your Pokémon for an undrafted Pokémon in ${elig.poolName}. Same points = unchanged; lower points = frees pts for later.</div></div>
+          <span class="badge b-blue">Unlimited</span>
+        </div>
+        ${elig.canTrade ? `
+          <div class="form-group"><label>Release (Your Pokémon)</label>
+            <select id="benchOutSel" onchange="previewBenchTrade()" style="width:100%;padding:9px 10px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;">
+              <option value="">— Choose Pokémon to release —</option>
+              ${myRoster.map(r => `<option value="${r.name}">${r.name} (${r.points} pts)</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-group"><label>Pick Up (Free-Agent Pool — ${freeAgents.length} available)</label>
+            <select id="benchInSel" onchange="previewBenchTrade()" style="width:100%;padding:9px 10px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;">
+              <option value="">— Choose free agent —</option>
+              ${freeAgents.map(p => `<option value="${p.name}">${p.name} (${p.points} pts • ${p.types})</option>`).join("")}
+            </select>
+          </div>
+          <div id="benchTradePreview"></div>
+          <div class="form-group" style="margin-top:12px;"><label>Confirm Your Password</label><input id="benchTradePass" type="password" placeholder="Enter your password" /></div>
+          <button id="benchTradeBtn" class="btn btn-success btn-block" disabled onclick="submitBenchTrade()">Confirm Bench Trade</button>
+        ` : `<div class="card-sub" style="padding:18px;text-align:center;">🔒 Locked until all 3 rules pass and Admin grants trade access.</div>`}
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div><h2>Player-to-Player Trade</h2><div class="card-sub">Request a 1-for-1 swap with another eligible player. Both enter their own password to finalize.</div></div>
+          <span class="badge b-purple">${elig.playerTradesLeft}/${MAX_PLAYER_TRADES} Left</span>
+        </div>
+        ${elig.canTrade && elig.playerTradesLeft > 0 ? `
+          <div class="form-group"><label>Select Player</label>
+            <select id="p2pTargetSel" onchange="onTradeTargetChange()" style="width:100%;padding:9px 10px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;">
+              <option value="">— Select eligible player —</option>
+              ${eligibleTargets.map(({ user, e }) => `<option value="${user.id}">${user.username} (${e.poolName} • ${e.playerTradesLeft}/${MAX_PLAYER_TRADES} left • ${e.budgetLeft}p free)</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-group"><label>You Give (Your Pokémon)</label>
+            <select id="p2pGiveSel" onchange="previewPlayerTrade()" style="width:100%;padding:9px 10px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;">
+              <option value="">— Choose Pokémon to offer —</option>
+              ${myRoster.map(r => `<option value="${r.name}">${r.name} (${r.points} pts)</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-group"><label>You Want (Their Pokémon)</label>
+            <select id="p2pWantSel" onchange="previewPlayerTrade()" style="width:100%;padding:9px 10px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;">
+              <option value="">— Select player first —</option>
+            </select>
+          </div>
+          <div id="p2pTradePreview"></div>
+          <div class="form-group" style="margin-top:12px;"><label>Confirm Your Password</label><input id="p2pTradePass" type="password" placeholder="Enter your password" /></div>
+          <button id="p2pTradeBtn" class="btn btn-purple btn-block" disabled onclick="submitPlayerTradeRequest()">Send Trade Request</button>
+          ${!eligibleTargets.length ? `<div class="card-sub" style="margin-top:8px;text-align:center;">No other eligible players have trade access yet.</div>` : ""}
+        ` : `<div class="card-sub" style="padding:18px;text-align:center;">${elig.playerTradesLeft <= 0 ? `You have used all ${MAX_PLAYER_TRADES} player-to-player trades.` : "🔒 Locked until all 3 rules pass and Admin grants trade access."}</div>`}
+      </div>
+    </div>
+
+    ${g ? `<div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Remaining Free-Agent Pool — ${elig.poolName}</h2>
+          <div class="card-sub">All unselected Pokémon plus any Pokémon dropped by players. Recently dropped mons appear at the top.</div>
+        </div>
+        <span id="faPoolCount" class="badge b-blue">${freeAgents.length} available</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+        <input id="faSearchInput" placeholder="Search free agent or type..." oninput="onFreeAgentSearch(this.value)" style="max-width:260px;padding:7px 10px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.25);color:#f8fafc;" />
+        <button id="faFilt_all" class="btn btn-sm ${_faFilter === "all" ? "btn-success" : "btn-secondary"}" onclick="setFreeAgentFilter('all')">All (${freeAgents.length})</button>
+        <button id="faFilt_affordable" class="btn btn-sm ${_faFilter === "affordable" ? "btn-success" : "btn-secondary"}" onclick="setFreeAgentFilter('affordable')">Affordable (≤ ${elig.budgetLeft}p)</button>
+        <button id="faFilt_dropped" class="btn btn-sm ${_faFilter === "dropped" ? "btn-success" : "btn-secondary"}" onclick="setFreeAgentFilter('dropped')">Recently Dropped</button>
+      </div>
+      <div class="table-wrap" style="max-height:360px;overflow:auto;"><table>
+        <thead><tr><th>Pokémon</th><th>Points</th><th>Types</th><th>Action</th></tr></thead>
+        <tbody id="faPoolTbody"></tbody>
+      </table></div>
+    </div>` : ""}
+
+    <div class="card">
+      <div class="card-header"><h2>My Trade History (${myHistory.length})</h2></div>
+      ${_renderTradeHistoryTable(myHistory)}
+    </div>`;
+  const searchEl = document.getElementById("faSearchInput");
+  if (searchEl && _faSearch) searchEl.value = _faSearch;
+  renderFreeAgentRows(currentUser);
 }

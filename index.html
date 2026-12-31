@@ -87,8 +87,30 @@
   </div>
 </div>
 
+<!-- FINISH TRADE CONFIRMATION MODAL -->
+<div id="finishTradeModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeFinishTradeModal()">
+  <div class="modal" style="max-width:480px;border-color:rgba(244,63,94,0.6);">
+    <div class="card-header" style="margin-bottom:12px;">
+      <h2 style="color:#fda4af;font-size:1.2rem;margin:0;">🔒 You can't enter the Trade page again</h2>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="closeFinishTradeModal()">Close</button>
+    </div>
+    <div id="finishTradeModalBody" style="margin-bottom:14px;font-size:0.88rem;line-height:1.5;"></div>
+    <form onsubmit="submitFinishTrade(event)">
+      <div class="form-group" style="margin-bottom:10px;">
+        <label for="finishTradePass">Enter your password to confirm</label>
+        <input id="finishTradePass" type="password" placeholder="Enter your password" autocomplete="current-password" required />
+      </div>
+      <div id="finishTradeErr" style="min-height:18px;font-size:0.82rem;color:#fda4af;margin-bottom:10px;"></div>
+      <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary" onclick="closeFinishTradeModal()">Cancel</button>
+        <button id="finishTradeConfirmBtn" type="submit" class="btn btn-danger">Confirm Finish Trade</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
-<script type="module" src="js/app.js?v=39"></script>
+<script type="module" src="js/app.js?v=42"></script>
 </body>
 </html>
