@@ -12,15 +12,15 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=44";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=44";
+} from "./config.js?v=45";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=45";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
-  generateRoundRobin, getGroupStandings, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
-} from "./state.js?v=44";
+  generateRoundRobin, getGroupStandings, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, mutatePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
+} from "./state.js?v=45";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
@@ -29,11 +29,33 @@ import {
   toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
   setAdminTradeHistFilter, onAdminTradeHistSearch,
   getAdminTradeShownCompletedIds, getAdminTradeSelectedIds, clearAdminTradeSelection
-} from "./ui.js?v=44";
+} from "./ui.js?v=45";
 
 let currentUser = null;
 let currentTab = "";
 let tickTimer = null;
+
+function _normMonName(raw) {
+  return String(raw || "").replace(/[’`]/g, "'").replace(/\s+/g, " ").trim();
+}
+function _resolveMon(raw) {
+  const key = _normMonName(raw).toLowerCase();
+  if (!key) return null;
+  return POKEMON_MAP[key] || null;
+}
+function _findBestQueuedMon(groupId, m) {
+  if (!m || !Array.isArray(m.queue) || !m.queue.length) return { idx: -1, mon: null };
+  const taken = getDraftedInPool(groupId);
+  const spent = Number(m.pointsSpent) || 0;
+  for (let i = 0; i < m.queue.length; i++) {
+    const candidate = _resolveMon(m.queue[i]);
+    if (candidate && !taken.has(candidate.name.toLowerCase()) && spent + candidate.points <= BUDGET) {
+      return { idx: i, mon: candidate };
+    }
+  }
+  return { idx: -1, mon: null };
+}
+
 
 function toast(msg) {
   const el = document.getElementById("toast");
@@ -292,6 +314,7 @@ async function startDraft(gid) {
       return { ok: false, error: "Could not determine first pick. Check draft order." };
     }
     g.draftStarted = true;
+    g.snakeDone = false;
     g.draftComplete = false;
     g.pickIndex = firstIdx;
     g.deadline = Date.now() + pickDurationMs(turn.playerId);
@@ -313,7 +336,7 @@ async function skipTurn(gid) {
   const txRes = await runLeagueTransaction((st) => {
     beginDeferredPings();
     const g = st.draftGroups.find(x => x.id === gid);
-    if (!g || g.draftComplete) return { ok: false, error: "This draft pool is already closed." };
+    if (!g || g.draftComplete || g.snakeDone || g.pickIndex < 0) return { ok: false, error: "No active snake turn to skip." };
     const curTurn = getSnakeTurn(g.draftOrder, g.pickIndex);
     if (curTurn && curTurn.playerId) {
       const cm = getMeta(curTurn.playerId);
@@ -330,24 +353,30 @@ async function skipTurn(gid) {
     const prevRound = curTurn ? curTurn.round : null;
     const nxt = findNextEligible(g, g.pickIndex + 1);
     if (nxt === -1) {
-      g.draftComplete = true;
+      g.snakeDone = true;
       g.deadline = null;
       g.pickIndex = -1;
-      announceRoundSummaryIfDone(g, prevRound, null, true);
-      sendPoolClosedDiscordPing(g);
+      checkAndClosePoolIfDone(g, prevRound);
     } else {
       const nextTurn = getSnakeTurn(g.draftOrder, nxt);
       announceRoundSummaryIfDone(g, prevRound, nextTurn ? nextTurn.round : null, false);
       g.pickIndex = nxt;
       g.deadline = Date.now() + pickDurationMs(nextTurn.playerId);
       processAutoDraftQueue(g);
-      if (!g.draftComplete) sendDiscordTurnPing(g);
+      if (!g.draftComplete && !g.snakeDone) sendDiscordTurnPing(g);
     }
-    return { ok: true, draftComplete: g.draftComplete, groupName: g.name };
+    const pendingSkippedCount = getPendingSkippedPlayers(g).length;
+    return { ok: true, draftComplete: g.draftComplete, catchUp: !g.draftComplete && !!g.snakeDone, pendingSkippedCount, groupName: g.name };
   }, toast);
   if (txRes.ok) {
     flushDeferredPings();
-    toast(txRes.result.draftComplete ? `${txRes.result.groupName} is now closed — all players done!` : "Turn skipped.");
+    if (txRes.result.draftComplete) {
+      toast(`${txRes.result.groupName} is now closed — all players done!`);
+    } else if (txRes.result.catchUp) {
+      toast(`Regular turns finished! Waiting for ${txRes.result.pendingSkippedCount} skipped player(s) to pick before closing.`);
+    } else {
+      toast("Turn skipped.");
+    }
   } else {
     discardDeferredPings();
   }
@@ -470,8 +499,8 @@ async function adminReset() {
   if (!(await requireAdminPassword("reset the draft (keep all registered players)"))) return;
   if (!confirm("Reset Draft Pools, Orders, Rosters, Battle Groups, and Playoffs?\n\nAll registered players will STAY in your player list.")) return;
   state.draftGroups = [
-    { id: 1, name: "Draft Pool A", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null },
-    { id: 2, name: "Draft Pool B", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null }
+    { id: 1, name: "Draft Pool A", playerIds: [], draftOrder: [], draftStarted: false, snakeDone: false, draftComplete: false, pickIndex: 0, deadline: null },
+    { id: 2, name: "Draft Pool B", playerIds: [], draftOrder: [], draftStarted: false, snakeDone: false, draftComplete: false, pickIndex: 0, deadline: null }
   ];
   state.battleGroups = [
     { id: 1, name: "Group A", playerIds: [] },
@@ -534,7 +563,7 @@ async function submitPick() {
       beginDeferredPings();
       const m = getMeta(uid);
       const g = st.draftGroups.find(x => x.id === m.draftGroupId);
-      if (!g || g.draftComplete) return { ok: false, error: "This draft pool is closed." };
+      if (!g || g.draftComplete || g.snakeDone || g.pickIndex < 0) return { ok: false, error: "Regular snake rounds are finished for this pool." };
       if (g.draftPaused) return { ok: false, error: "Draft timer is stopped. Picking is disabled." };
       if (m.roster.length >= MAX_PICK_MONS) return { ok: false, error: "Max 10 drafted Pokémon reached." };
       if (m.pointsSpent + mon.points > BUDGET) return { ok: false, error: "Not enough budget left." };
@@ -554,25 +583,31 @@ async function submitPick() {
       sendManualPickDiscordPing(g, activeUser, mon.name, prevRound, prevPickIndex, false);
       const nxt = findNextEligible(g, g.pickIndex + 1);
       if (nxt === -1) {
-        g.draftComplete = true;
+        g.snakeDone = true;
         g.deadline = null;
         g.pickIndex = -1;
-        announceRoundSummaryIfDone(g, prevRound, null, true);
-        sendPoolClosedDiscordPing(g);
+        checkAndClosePoolIfDone(g, prevRound);
       } else {
         const nextTurn = getSnakeTurn(g.draftOrder, nxt);
         announceRoundSummaryIfDone(g, prevRound, nextTurn ? nextTurn.round : null, false);
         g.pickIndex = nxt;
         g.deadline = Date.now() + pickDurationMs(nextTurn.playerId);
         processAutoDraftQueue(g);
-        if (!g.draftComplete) sendDiscordTurnPing(g);
+        if (!g.draftComplete && !g.snakeDone) sendDiscordTurnPing(g);
       }
-      return { ok: true, draftComplete: g.draftComplete, groupName: g.name };
+      const pendingSkippedCount = getPendingSkippedPlayers(g).length;
+      return { ok: true, draftComplete: g.draftComplete, catchUp: !g.draftComplete && !!g.snakeDone, pendingSkippedCount, groupName: g.name };
     }, toast);
 
     if (txRes.ok) {
       flushDeferredPings();
-      toast(txRes.result.draftComplete ? `Drafted ${mon.name}! ${txRes.result.groupName} is now closed!` : `Drafted ${mon.name} (${mon.points} pts)!`);
+      if (txRes.result.draftComplete) {
+        toast(`Drafted ${mon.name}! ${txRes.result.groupName} is now closed!`);
+      } else if (txRes.result.catchUp) {
+        toast(`Drafted ${mon.name}! Pool stays open for ${txRes.result.pendingSkippedCount} skipped player(s).`);
+      } else {
+        toast(`Drafted ${mon.name} (${mon.points} pts)!`);
+      }
     } else {
       discardDeferredPings();
     }
@@ -611,7 +646,6 @@ async function submitMissedPick() {
       if ((m.missedPicks || 0) <= 0) return { ok: false, error: "You have no missed turns to claim." };
       const g = st.draftGroups.find(x => x.id === m.draftGroupId);
       if (!g || !g.draftStarted) return { ok: false, error: "Draft has not started yet." };
-      if (g.draftComplete) return { ok: false, error: "This draft pool is closed." };
       if (g.draftPaused) return { ok: false, error: "Draft timer is stopped. Picking is disabled." };
       if (m.roster.length >= MAX_PICK_MONS) return { ok: false, error: "Max 10 drafted Pokémon reached." };
       if (m.pointsSpent + mon.points > BUDGET) return { ok: false, error: "Not enough budget left." };
@@ -628,13 +662,13 @@ async function submitMissedPick() {
       pruneTakenFromPoolQueues(g.id, mon.name.toLowerCase());
       recordRoundPick(g, curRound, activeUser.id, mon.name, true);
       sendMakeUpPickDiscordPing(g, activeUser, mon.name, curRound, m.roster.length, m.missedPicks, false);
-      checkAndClosePoolIfDone(g, curRound);
-      return { ok: true, remainingMissed: m.missedPicks };
+      if (!g.draftComplete) checkAndClosePoolIfDone(g, curRound);
+      return { ok: true, remainingMissed: m.missedPicks, poolClosedNow: !!g.draftComplete };
     }, toast);
 
     if (txRes.ok) {
       flushDeferredPings();
-      toast(`Claimed ${mon.name} (${mon.points} pts) for your missed turn! (${txRes.result.remainingMissed} missed pick(s) left)`);
+      toast(`Claimed ${mon.name} (${mon.points} pts) for your missed turn! (${txRes.result.remainingMissed} missed pick(s) left)${txRes.result.poolClosedNow ? " Pool is now closed!" : ""}`);
     } else {
       discardDeferredPings();
     }
@@ -690,7 +724,7 @@ async function adminAddManualPokemon() {
         contentText: `🛠️ ${formatDiscordMention(u)} was assigned **${mon.name}** (Admin)`
       }), key);
     }
-    checkAndClosePoolIfDone(g, curRound);
+    if (!g.draftComplete) checkAndClosePoolIfDone(g, curRound);
     return { ok: true, username: u.username };
   }, toast);
 
@@ -1144,21 +1178,55 @@ function sendPoolClosedDiscordPing(group) {
   }, key);
 }
 
+function sendCatchUpDiscordPing(group, pendingPids) {
+  if (!group || !Array.isArray(pendingPids) || !pendingPids.length) return;
+  const key = `catchup_${group.id}`;
+  const mentions = pendingPids.map(pid => formatDiscordMention(getUser(pid))).join(" ");
+  const listText = pendingPids.map(pid => {
+    const u = getUser(pid);
+    const m = getMeta(pid);
+    const owed = m.missedPicks || 0;
+    return `• ${formatDiscordMention(u)} — **${owed}** skipped turn${owed > 1 ? "s" : ""} owed`;
+  }).join("\n");
+  postDiscordWebhook(group.id, {
+    content: `⏳ **${group.name} — Catch-Up Phase!**\nRegular rounds ended, waiting for skipped players to claim their Pokémon:\n${mentions}`,
+    embeds: [{
+      title: `⏳ ${group.name} — Waiting for Skipped Players`,
+      description: `The pool stays **open** until all skipped players claim their owed Pokémon via the **Catch-Up Missed Turn Pick** card:\n\n${listText}`,
+      color: 0xF59E0B,
+      footer: { text: `${group.name} • Pool closes automatically once all skipped picks are done` },
+      timestamp: new Date().toISOString()
+    }]
+  }, key);
+}
+
 function checkAndClosePoolIfDone(group, prevRound = null) {
   if (!group || !group.draftStarted || group.draftComplete) return false;
-  const order = Array.isArray(group.draftOrder) ? group.draftOrder : [];
   const minCost = getMinAvailableCost(group.id);
-  const anyCanDraft = Number.isFinite(minCost) && order.some(pid => canPlayerDraftMore(group.id, pid, minCost));
-  const nextEligible = group.pickIndex >= 0 ? findNextEligible(group, group.pickIndex) : -1;
-  if (!anyCanDraft || nextEligible === -1) {
-    group.draftComplete = true;
+  const allIds = Array.from(new Set([
+    ...(Array.isArray(group.playerIds) ? group.playerIds : []),
+    ...(Array.isArray(group.draftOrder) ? group.draftOrder : [])
+  ]));
+  // Clear owed picks for anyone who can no longer draft (10 mons or insufficient budget for any remaining mon)
+  allIds.forEach(pid => {
+    if (!canPlayerDraftMore(group.id, pid, minCost)) getMeta(pid).missedPicks = 0;
+  });
+
+  const pendingSkipped = getPendingSkippedPlayers(group, minCost);
+  const nextEligible = (!group.snakeDone && group.pickIndex >= 0) ? findNextEligible(group, group.pickIndex) : -1;
+
+  if (nextEligible === -1) {
+    group.snakeDone = true;
     group.deadline = null;
     group.pickIndex = -1;
-    // Clear missedPicks for anyone who can no longer draft
-    order.forEach(pid => {
-      if (!canPlayerDraftMore(group.id, pid, minCost)) getMeta(pid).missedPicks = 0;
-    });
     if (prevRound) announceRoundSummaryIfDone(group, prevRound, null, true);
+    if (pendingSkipped.length > 0) {
+      // NEVER close the pool while skipped players still owe picks!
+      group.draftComplete = false;
+      sendCatchUpDiscordPing(group, pendingSkipped);
+      return false;
+    }
+    group.draftComplete = true;
     sendPoolClosedDiscordPing(group);
     return true;
   }
@@ -1424,7 +1492,7 @@ function announceRoundSummaryIfDone(group, prevRound, nextRound, draftDone) {
 }
 
 function sendDiscordTurnPing(group, force = false, lockAlreadyClaimed = false) {
-  if (!group || !group.draftStarted || group.draftComplete || group.draftPaused) return;
+  if (!group || !group.draftStarted || group.draftComplete || group.draftPaused || group.snakeDone || group.pickIndex < 0) return;
   const webhookUrl = getPoolWebhookUrl(group.id);
   if (!webhookUrl) return;
   const turn = getSnakeTurn(group.draftOrder, group.pickIndex);
@@ -1434,13 +1502,8 @@ function sendDiscordTurnPing(group, force = false, lockAlreadyClaimed = false) {
     : `turn_${group.id}_${group.pickIndex}_${turn.playerId}`;
   if (!force && !lockAlreadyClaimed && (group.lastPingKey === pingKey || _sentPingKeys.has(pingKey) || _hasSentWebhookKey(group, pingKey))) return;
   const m = getMeta(turn.playerId);
-  if (!force && !lockAlreadyClaimed && m && m.roster.length < MAX_PICK_MONS && Array.isArray(m.queue) && m.queue.length > 0) {
-    const taken = getDraftedInPool(group.id);
-    const hasValidQueued = m.queue.some(n => {
-      const c = POKEMON_MAP[String(n || "").trim().toLowerCase()];
-      return c && !taken.has(c.name.toLowerCase()) && (m.pointsSpent || 0) + c.points <= BUDGET;
-    });
-    if (hasValidQueued) return;
+  if (!force && !lockAlreadyClaimed && m && (Array.isArray(m.roster) ? m.roster.length : 0) < MAX_PICK_MONS && _findBestQueuedMon(group.id, m).mon) {
+    return;
   }
   const u = getUser(turn.playerId);
   if (!u) return;
@@ -1475,7 +1538,7 @@ function scheduleTurnPingWatchdog() {
   if (!Array.isArray(state.draftGroups)) return;
   state.draftGroups.forEach(g => {
     const gid = g.id;
-    if (!g.draftStarted || g.draftComplete || g.draftPaused) {
+    if (!g.draftStarted || g.draftComplete || g.draftPaused || g.snakeDone || g.pickIndex < 0) {
       if (_turnWatchdogTimers[gid]) {
         clearTimeout(_turnWatchdogTimers[gid].timer);
         delete _turnWatchdogTimers[gid];
@@ -1493,13 +1556,8 @@ function scheduleTurnPingWatchdog() {
       return;
     }
     const m = getMeta(turn.playerId);
-    if (m && m.roster.length < MAX_PICK_MONS && Array.isArray(m.queue) && m.queue.length > 0) {
-      const taken = getDraftedInPool(gid);
-      const hasValidQueued = m.queue.some(n => {
-        const c = POKEMON_MAP[String(n || "").trim().toLowerCase()];
-        return c && !taken.has(c.name.toLowerCase()) && (m.pointsSpent || 0) + c.points <= BUDGET;
-      });
-      if (hasValidQueued) return;
+    if (m && (Array.isArray(m.roster) ? m.roster.length : 0) < MAX_PICK_MONS && _findBestQueuedMon(gid, m).mon) {
+      return;
     }
     if (_turnWatchdogTimers[gid] && _turnWatchdogTimers[gid].pingKey === pingKey) return;
     if (_turnWatchdogTimers[gid]) clearTimeout(_turnWatchdogTimers[gid].timer);
@@ -1508,7 +1566,7 @@ function scheduleTurnPingWatchdog() {
     const timer = setTimeout(async () => {
       delete _turnWatchdogTimers[gid];
       const latestG = Array.isArray(state.draftGroups) ? state.draftGroups.find(x => x.id === gid) : null;
-      if (!latestG || !latestG.draftStarted || latestG.draftComplete || latestG.draftPaused) return;
+      if (!latestG || !latestG.draftStarted || latestG.draftComplete || latestG.draftPaused || latestG.snakeDone || latestG.pickIndex < 0) return;
       const latestTurn = getSnakeTurn(latestG.draftOrder, latestG.pickIndex);
       if (!latestTurn || !latestTurn.playerId) return;
       const latestKey = `turn_${gid}_${latestG.pickIndex}_${latestTurn.playerId}`;
@@ -1526,11 +1584,12 @@ function scheduleTurnPingWatchdog() {
 
 
 const _queueWatchdogTimers = {};
-function scheduleQueueAutoDraftWatchdog() {
+const _queueWatchdogRetries = {};
+function scheduleQueueAutoDraftWatchdog(delayOverrideMs = null) {
   if (!Array.isArray(state.draftGroups)) return;
   state.draftGroups.forEach(g => {
     const gid = g.id;
-    if (!g.draftStarted || g.draftComplete || g.draftPaused) {
+    if (!g.draftStarted || g.draftComplete || g.draftPaused || g.snakeDone || g.pickIndex < 0) {
       if (_queueWatchdogTimers[gid]) {
         clearTimeout(_queueWatchdogTimers[gid].timer);
         delete _queueWatchdogTimers[gid];
@@ -1540,11 +1599,7 @@ function scheduleQueueAutoDraftWatchdog() {
     const turn = getSnakeTurn(g.draftOrder, g.pickIndex);
     if (!turn || !turn.playerId) return;
     const m = getMeta(turn.playerId);
-    const taken = getDraftedInPool(gid);
-    const hasValidQueued = m && m.roster.length < MAX_PICK_MONS && Array.isArray(m.queue) && m.queue.some(n => {
-      const c = POKEMON_MAP[String(n || "").trim().toLowerCase()];
-      return c && !taken.has(c.name.toLowerCase()) && (m.pointsSpent || 0) + c.points <= BUDGET;
-    });
+    const hasValidQueued = m && (Array.isArray(m.roster) ? m.roster.length : 0) < MAX_PICK_MONS && !!_findBestQueuedMon(gid, m).mon;
     if (!hasValidQueued) {
       if (_queueWatchdogTimers[gid]) {
         clearTimeout(_queueWatchdogTimers[gid].timer);
@@ -1553,29 +1608,52 @@ function scheduleQueueAutoDraftWatchdog() {
       return;
     }
     const qKey = `q_${gid}_${g.pickIndex}_${turn.playerId}`;
+    if (_queueWatchdogRetries[gid]?.qKey !== qKey) {
+      _queueWatchdogRetries[gid] = { qKey, tries: 0 };
+    }
     if (_queueWatchdogTimers[gid] && _queueWatchdogTimers[gid].qKey === qKey) return;
     if (_queueWatchdogTimers[gid]) clearTimeout(_queueWatchdogTimers[gid].timer);
+    const waitMs = delayOverrideMs !== null ? delayOverrideMs : 1200;
     const timer = setTimeout(async () => {
       delete _queueWatchdogTimers[gid];
+      let abortedForNoWork = false;
       const txRes = await runLeagueTransaction((st) => {
         beginDeferredPings();
         const latestG = st.draftGroups.find(x => x.id === gid);
-        if (!latestG || !latestG.draftStarted || latestG.draftComplete || latestG.draftPaused) return { ok: false };
+        if (!latestG || !latestG.draftStarted || latestG.draftComplete || latestG.draftPaused || latestG.snakeDone || latestG.pickIndex < 0) {
+          abortedForNoWork = true;
+          return { ok: false };
+        }
         const latestTurn = getSnakeTurn(latestG.draftOrder, latestG.pickIndex);
-        if (!latestTurn || !latestTurn.playerId) return { ok: false };
-        if (`q_${gid}_${latestG.pickIndex}_${latestTurn.playerId}` !== qKey) return { ok: false };
+        if (!latestTurn || !latestTurn.playerId || `q_${gid}_${latestG.pickIndex}_${latestTurn.playerId}` !== qKey) {
+          abortedForNoWork = true;
+          return { ok: false };
+        }
         const drafted = processAutoDraftQueue(latestG);
-        if (!drafted) return { ok: false };
-        if (!latestG.draftComplete) sendDiscordTurnPing(latestG);
+        if (!drafted) {
+          abortedForNoWork = true;
+          return { ok: false };
+        }
+        if (!latestG.draftComplete && !latestG.snakeDone) sendDiscordTurnPing(latestG);
         return { ok: true };
-      }, null);
+      }, (err) => console.warn("Queue watchdog transaction retry:", err));
       if (txRes.ok) {
+        delete _queueWatchdogRetries[gid];
         flushDeferredPings();
         renderTabs();
+        scheduleQueueAutoDraftWatchdog();
       } else {
         discardDeferredPings();
+        if (!abortedForNoWork) {
+          const stInfo = _queueWatchdogRetries[gid] || { qKey, tries: 0 };
+          if (stInfo.qKey === qKey && stInfo.tries < 6) {
+            stInfo.tries++;
+            _queueWatchdogRetries[gid] = stInfo;
+            scheduleQueueAutoDraftWatchdog(1800 + stInfo.tries * 800);
+          }
+        }
       }
-    }, 1500);
+    }, waitMs);
     _queueWatchdogTimers[gid] = { qKey, timer };
   });
 }
@@ -1583,7 +1661,7 @@ function scheduleQueueAutoDraftWatchdog() {
 function adminPingCurrentTurn(gid) {
   if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
   const g = state.draftGroups.find(x => x.id === gid);
-  if (!g || !g.draftStarted || g.draftComplete) return toast("Draft is not active.");
+  if (!g || !g.draftStarted || g.draftComplete || g.snakeDone || g.pickIndex < 0) return toast("No active snake turn right now.");
   if (g.draftPaused) return toast("Draft timer is paused.");
   sendDiscordTurnPing(g, true);
   toast(`Sent turn ping for ${g.name}!`);
@@ -1815,8 +1893,8 @@ async function adminRestoreAll32() {
   if (!state.playersMeta) state.playersMeta = {};
   if (!Array.isArray(state.draftGroups) || state.draftGroups.length < 2) {
     state.draftGroups = [
-      { id: 1, name: "Draft Pool A", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null },
-      { id: 2, name: "Draft Pool B", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null }
+      { id: 1, name: "Draft Pool A", playerIds: [], draftOrder: [], draftStarted: false, snakeDone: false, draftComplete: false, pickIndex: 0, deadline: null },
+      { id: 2, name: "Draft Pool B", playerIds: [], draftOrder: [], draftStarted: false, snakeDone: false, draftComplete: false, pickIndex: 0, deadline: null }
     ];
   }
 
@@ -1874,7 +1952,7 @@ function getEffectiveQueue(uid, poolId) {
   const m = getMeta(uid);
   const taken = getDraftedInPool(poolId);
   const cleaned = Array.isArray(m.queue)
-    ? m.queue.map(n => String(n || "").trim()).filter(n => n && !taken.has(n.toLowerCase()))
+    ? m.queue.map(_normMonName).filter(n => n && !taken.has(n.toLowerCase()))
     : [];
   m.queue = cleaned;
   return cleaned;
@@ -1882,13 +1960,14 @@ function getEffectiveQueue(uid, poolId) {
 
 function pruneTakenFromPoolQueues(poolId, monNameLower) {
   const g = state.draftGroups.find(x => x.id === poolId);
-  if (!g) return;
+  if (!g || !Array.isArray(g.playerIds)) return;
+  const target = _normMonName(monNameLower).toLowerCase();
   g.playerIds.forEach(pid => {
     const pm = getMeta(pid);
     if (Array.isArray(pm.queue) && pm.queue.length) {
       pm.queue = pm.queue
-        .map(n => String(n || "").trim())
-        .filter(n => n && n.toLowerCase() !== monNameLower);
+        .map(_normMonName)
+        .filter(n => n && n.toLowerCase() !== target);
     }
   });
 }
@@ -1898,7 +1977,7 @@ async function addToQueue() {
   const input = document.getElementById("queueInput");
   if (!input) return;
   const rawName = input.value.trim();
-  const mon = POKEMON_MAP[rawName.toLowerCase()];
+  const mon = _resolveMon(rawName);
   if (!mon) return toast("Pokémon not found.");
   const uid = currentUser.id;
   const mLocal = getMeta(uid);
@@ -1906,11 +1985,14 @@ async function addToQueue() {
   if (!gLocal) return toast("Wait until assigned to a draft pool.");
   if (getDraftedInPool(gLocal.id).has(mon.name.toLowerCase())) return toast(`${mon.name} is already drafted in your pool.`);
   const qLocal = getEffectiveQueue(uid, gLocal.id);
-  if (qLocal.some(n => String(n || "").trim().toLowerCase() === mon.name.toLowerCase())) return toast(`${mon.name} is already in your queue.`);
+  if (qLocal.some(n => _normMonName(n).toLowerCase() === mon.name.toLowerCase())) return toast(`${mon.name} is already in your queue.`);
   if (qLocal.length >= MAX_QUEUE_SLOTS) return toast(`Queue is full (max ${MAX_QUEUE_SLOTS} slots).`);
   input.value = "";
 
-  const turnLocal = gLocal.draftStarted && !gLocal.draftComplete && !gLocal.draftPaused ? getSnakeTurn(gLocal.draftOrder, gLocal.pickIndex) : null;
+  // Check live state via atomic transaction if player is currently on the clock
+  const turnLocal = (gLocal.draftStarted && !gLocal.draftComplete && !gLocal.draftPaused && !gLocal.snakeDone && gLocal.pickIndex >= 0)
+    ? getSnakeTurn(gLocal.draftOrder, gLocal.pickIndex)
+    : null;
   if (turnLocal && turnLocal.playerId === uid) {
     const txRes = await runLeagueTransaction((st) => {
       beginDeferredPings();
@@ -1919,10 +2001,11 @@ async function addToQueue() {
       if (!g) return { ok: false, error: "Draft pool not found." };
       if (getDraftedInPool(g.id).has(mon.name.toLowerCase())) return { ok: false, error: `${mon.name} is already drafted in your pool.` };
       const q = getEffectiveQueue(uid, g.id);
-      if (!q.some(n => String(n || "").trim().toLowerCase() === mon.name.toLowerCase())) q.push(mon.name);
+      if (q.length >= MAX_QUEUE_SLOTS) return { ok: false, error: `Queue is full (max ${MAX_QUEUE_SLOTS} slots).` };
+      if (!q.some(n => _normMonName(n).toLowerCase() === mon.name.toLowerCase())) q.push(mon.name);
       m.queue = q;
       const drafted = processAutoDraftQueue(g);
-      if (drafted && !g.draftComplete) sendDiscordTurnPing(g);
+      if (drafted && !g.draftComplete && !g.snakeDone) sendDiscordTurnPing(g);
       return { ok: true, drafted, queueLen: m.queue.length };
     }, toast);
     if (txRes.ok) {
@@ -1932,14 +2015,26 @@ async function addToQueue() {
       discardDeferredPings();
     }
     renderTabs();
+    scheduleQueueAutoDraftWatchdog();
     return;
   }
 
+  // Atomic queue-only transaction (rapid taps never overwrite each other or other players!)
   qLocal.push(mon.name);
   mLocal.queue = qLocal;
   renderTabs();
-  const saved = await savePlayerQueue(uid, qLocal, toast);
-  if (saved) toast(`Added ${mon.name} to queue (#${qLocal.length}).`);
+  const res = await mutatePlayerQueue(uid, gLocal.id, (curQ, taken) => {
+    if (taken.has(mon.name.toLowerCase())) return { error: `${mon.name} is already drafted in your pool.` };
+    if (curQ.some(n => _normMonName(n).toLowerCase() === mon.name.toLowerCase())) return { error: `${mon.name} is already in your queue.` };
+    if (curQ.length >= MAX_QUEUE_SLOTS) return { error: `Queue is full (max ${MAX_QUEUE_SLOTS} slots).` };
+    curQ.push(mon.name);
+    return { queue: curQ };
+  }, toast);
+  if (res.ok) {
+    toast(`Added ${mon.name} to queue (#${res.queue.length}).`);
+    scheduleQueueAutoDraftWatchdog(400);
+  }
+  renderTabs();
 }
 
 async function moveQueueItem(index, delta) {
@@ -1949,6 +2044,8 @@ async function moveQueueItem(index, delta) {
   const g = state.draftGroups.find(x => x.id === m.draftGroupId);
   if (!g) return;
   const q = getEffectiveQueue(uid, g.id);
+  const targetName = q[index];
+  if (!targetName) return;
   const newIdx = index + delta;
   if (newIdx < 0 || newIdx >= q.length) return;
   const tmp = q[index];
@@ -1956,7 +2053,17 @@ async function moveQueueItem(index, delta) {
   q[newIdx] = tmp;
   m.queue = q;
   renderTabs();
-  await savePlayerQueue(uid, q, toast);
+  await mutatePlayerQueue(uid, g.id, (curQ) => {
+    const i = curQ.findIndex(n => _normMonName(n).toLowerCase() === _normMonName(targetName).toLowerCase());
+    if (i === -1) return { queue: curQ };
+    const ni = i + delta;
+    if (ni < 0 || ni >= curQ.length) return { queue: curQ };
+    const t = curQ[i];
+    curQ[i] = curQ[ni];
+    curQ[ni] = t;
+    return { queue: curQ };
+  }, toast);
+  renderTabs();
 }
 
 async function removeFromQueue(index) {
@@ -1966,11 +2073,16 @@ async function removeFromQueue(index) {
   const g = state.draftGroups.find(x => x.id === m.draftGroupId);
   if (!g) return;
   const q = getEffectiveQueue(uid, g.id);
+  const targetName = q[index];
+  if (!targetName) return;
   const removed = q.splice(index, 1)[0];
   m.queue = q;
   renderTabs();
-  await savePlayerQueue(uid, q, toast);
-  if (removed) toast(`Removed ${removed} from queue.`);
+  const res = await mutatePlayerQueue(uid, g.id, (curQ) => {
+    return { queue: curQ.filter(n => _normMonName(n).toLowerCase() !== _normMonName(targetName).toLowerCase()) };
+  }, toast);
+  if (res.ok && removed) toast(`Removed ${removed} from queue.`);
+  renderTabs();
 }
 
 function pickTopFromQueue() {
@@ -1978,7 +2090,7 @@ function pickTopFromQueue() {
   const m = getMeta(currentUser.id);
   const g = state.draftGroups.find(x => x.id === m.draftGroupId);
   if (!g) return;
-  const turn = g.draftStarted && !g.draftComplete ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
+  const turn = g.draftStarted && !g.draftComplete && !g.snakeDone && g.pickIndex >= 0 ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
   if (!turn || turn.playerId !== currentUser.id) return toast("Not your turn right now.");
   const q = getEffectiveQueue(currentUser.id, g.id);
   if (!q.length) return toast("Your queue has no available Pokémon.");
@@ -1991,40 +2103,31 @@ function pickTopFromQueue() {
   }
 }
 
-
 function processAutoDraftQueue(g) {
-  if (!g || g.draftPaused) return false;
+  if (!g || g.draftPaused || g.snakeDone || g.pickIndex < 0) return false;
   let safety = 0;
   let draftedAny = false;
-  while (g && g.draftStarted && !g.draftComplete && !g.draftPaused && safety < 50) {
+  while (g && g.draftStarted && !g.draftComplete && !g.draftPaused && !g.snakeDone && g.pickIndex >= 0 && safety < 50) {
     safety++;
     const turn = getSnakeTurn(g.draftOrder, g.pickIndex);
     if (!turn || !turn.playerId) break;
     const pid = turn.playerId;
     const m = getMeta(pid);
     if (!m || !Array.isArray(m.queue) || m.queue.length === 0) break;
+    if (!Array.isArray(m.roster)) m.roster = [];
     if (m.roster.length >= MAX_PICK_MONS) break;
     const taken = getDraftedInPool(g.id);
     // Prune already-taken mons from this player's queue without clearing the rest
     m.queue = m.queue
-      .map(n => String(n || "").trim())
+      .map(_normMonName)
       .filter(n => n && !taken.has(n.toLowerCase()));
     if (m.queue.length === 0) break;
     // Find the first queued Pokémon that fits the remaining budget
-    let chosenIdx = -1;
-    let chosenMon = null;
-    for (let i = 0; i < m.queue.length; i++) {
-      const candidate = POKEMON_MAP[m.queue[i].toLowerCase()];
-      if (candidate && !taken.has(candidate.name.toLowerCase()) && (m.pointsSpent || 0) + candidate.points <= BUDGET) {
-        chosenIdx = i;
-        chosenMon = candidate;
-        break;
-      }
-    }
-    if (!chosenMon) break;
+    const { idx: chosenIdx, mon: chosenMon } = _findBestQueuedMon(g.id, m);
+    if (!chosenMon || chosenIdx === -1) break;
     // Draft the chosen mon and remove only that mon from the pool's queues (remaining stay!)
     m.roster.push({ ...chosenMon });
-    m.pointsSpent += chosenMon.points;
+    m.pointsSpent = (Number(m.pointsSpent) || 0) + chosenMon.points;
     m.tookCurrentTurnPick = false;
     if (!canPlayerDraftMore(g.id, pid)) m.missedPicks = 0;
     m.queue.splice(chosenIdx, 1);
@@ -2036,11 +2139,10 @@ function processAutoDraftQueue(g) {
     queueDeferredToast(`Auto-drafted ${chosenMon.name} (${chosenMon.points} pts) for ${u ? u.username : "Player"} from queue!`);
     const nxt = findNextEligible(g, g.pickIndex + 1);
     if (nxt === -1) {
-      g.draftComplete = true;
+      g.snakeDone = true;
       g.deadline = null;
       g.pickIndex = -1;
-      announceRoundSummaryIfDone(g, turn.round, null, true);
-      sendPoolClosedDiscordPing(g);
+      checkAndClosePoolIfDone(g, turn.round);
       break;
     } else {
       const nextTurn = getSnakeTurn(g.draftOrder, nxt);
@@ -2052,6 +2154,132 @@ function processAutoDraftQueue(g) {
   return draftedAny;
 }
 
+let _claimingMissedFromQueue = false;
+async function claimMissedPickFromQueue() {
+  if (_claimingMissedFromQueue) return;
+  _claimingMissedFromQueue = true;
+  try {
+    if (!currentUser || currentUser.role === "admin") return;
+    const pass = document.getElementById("missedPickPass")?.value || "";
+    if (currentUser.password && pass !== currentUser.password) return toast("Incorrect password.");
+    const uid = currentUser.id;
+    const txRes = await runLeagueTransaction((st) => {
+      beginDeferredPings();
+      const m = getMeta(uid);
+      if ((m.missedPicks || 0) <= 0) return { ok: false, error: "You have no missed turns to claim." };
+      const g = st.draftGroups.find(x => x.id === m.draftGroupId);
+      if (!g || !g.draftStarted) return { ok: false, error: "Draft has not started yet." };
+      if (g.draftPaused) return { ok: false, error: "Draft timer is stopped. Picking is disabled." };
+      if (!Array.isArray(m.roster)) m.roster = [];
+      if (m.roster.length >= MAX_PICK_MONS) return { ok: false, error: "Max 10 drafted Pokémon reached." };
+      const { idx: chosenIdx, mon: chosenMon } = _findBestQueuedMon(g.id, m);
+      if (!chosenMon || chosenIdx === -1) return { ok: false, error: "No affordable available Pokémon in your queue." };
+
+      const curTurn = (!g.snakeDone && g.pickIndex >= 0) ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
+      const curRound = curTurn ? curTurn.round : Math.max(1, m.roster.length + 1);
+      const activeUser = getUser(uid) || currentUser;
+      m.roster.push({ ...chosenMon });
+      m.pointsSpent = (Number(m.pointsSpent) || 0) + chosenMon.points;
+      m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
+      if (!canPlayerDraftMore(g.id, uid)) m.missedPicks = 0;
+      m.queue.splice(chosenIdx, 1);
+      pruneTakenFromPoolQueues(g.id, chosenMon.name.toLowerCase());
+      recordRoundPick(g, curRound, uid, chosenMon.name, true);
+      sendQueuePickDiscordPing(g, activeUser, chosenMon.name, curRound, `missed_${m.roster.length}`, true);
+      if (!g.draftComplete) checkAndClosePoolIfDone(g, curRound);
+      return { ok: true, monName: chosenMon.name, pts: chosenMon.points, remMissed: m.missedPicks, closedNow: !!g.draftComplete };
+    }, toast);
+    if (txRes.ok) {
+      flushDeferredPings();
+      toast(`Claimed ${txRes.result.monName} (${txRes.result.pts} pts) from queue! (${txRes.result.remMissed} skipped left)${txRes.result.closedNow ? " Pool is now closed!" : ""}`);
+    } else {
+      discardDeferredPings();
+    }
+    renderTabs();
+  } finally {
+    _claimingMissedFromQueue = false;
+  }
+}
+
+async function adminAutoPickMissedFromQueue(uid) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const txRes = await runLeagueTransaction((st) => {
+    beginDeferredPings();
+    const u = getUser(uid);
+    if (!u) return { ok: false, error: "Player not found." };
+    const m = getMeta(uid);
+    if ((m.missedPicks || 0) <= 0) return { ok: false, error: `${u.username} has no skipped turns owed.` };
+    const g = st.draftGroups.find(x => x.id === m.draftGroupId);
+    if (!g) return { ok: false, error: "Draft pool not found." };
+    if (!Array.isArray(m.roster)) m.roster = [];
+    if (m.roster.length >= MAX_PICK_MONS) return { ok: false, error: `${u.username} already has 10 Pokémon.` };
+    const { idx: chosenIdx, mon: chosenMon } = _findBestQueuedMon(g.id, m);
+    if (!chosenMon || chosenIdx === -1) return { ok: false, error: `No affordable available Pokémon in ${u.username}'s queue.` };
+
+    const curTurn = (!g.snakeDone && g.pickIndex >= 0) ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
+    const curRound = curTurn ? curTurn.round : Math.max(1, m.roster.length + 1);
+    m.roster.push({ ...chosenMon });
+    m.pointsSpent = (Number(m.pointsSpent) || 0) + chosenMon.points;
+    m.missedPicks = Math.max(0, (m.missedPicks || 0) - 1);
+    if (!canPlayerDraftMore(g.id, uid)) m.missedPicks = 0;
+    m.queue.splice(chosenIdx, 1);
+    pruneTakenFromPoolQueues(g.id, chosenMon.name.toLowerCase());
+    recordRoundPick(g, curRound, uid, chosenMon.name, true);
+    sendQueuePickDiscordPing(g, u, chosenMon.name, curRound, `admin_missed_${m.roster.length}`, true);
+    if (!g.draftComplete) checkAndClosePoolIfDone(g, curRound);
+    return { ok: true, username: u.username, monName: chosenMon.name, closedNow: !!g.draftComplete };
+  }, toast);
+  if (txRes.ok) {
+    flushDeferredPings();
+    toast(`Assigned ${txRes.result.monName} from ${txRes.result.username}'s queue!${txRes.result.closedNow ? " Pool is now closed!" : ""}`);
+  } else {
+    discardDeferredPings();
+  }
+  renderTabs();
+}
+
+async function adminClearSkippedPlayer(uid) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  if (!(await requireAdminPassword("clear this player's skipped turn(s)"))) return;
+  const u = getUser(uid);
+  if (!u) return toast("Player not found.");
+  if (!confirm(`Clear all remaining skipped turns for "${u.username}" without adding a Pokémon?`)) return;
+  const txRes = await runLeagueTransaction((st) => {
+    beginDeferredPings();
+    const m = getMeta(uid);
+    const g = st.draftGroups.find(x => x.id === m.draftGroupId);
+    m.missedPicks = 0;
+    let closedNow = false;
+    if (g && !g.draftComplete) closedNow = checkAndClosePoolIfDone(g, null);
+    return { ok: true, username: u.username, closedNow, poolName: g ? g.name : "" };
+  }, toast);
+  if (txRes.ok) {
+    flushDeferredPings();
+    toast(`Cleared skipped turns for ${txRes.result.username}.${txRes.result.closedNow ? ` ${txRes.result.poolName} is now closed!` : ""}`);
+  } else {
+    discardDeferredPings();
+  }
+  renderTabs();
+}
+
+async function adminReopenPoolForCatchUp(gid) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  if (!(await requireAdminPassword("reopen this pool for skipped players"))) return;
+  const txRes = await runLeagueTransaction((st) => {
+    const g = st.draftGroups.find(x => x.id === gid);
+    if (!g || !g.draftStarted) return { ok: false, error: "Draft pool has not started." };
+    const pending = getPendingSkippedPlayers(g);
+    if (!pending.length) return { ok: false, error: "No skipped players with remaining picks in this pool." };
+    g.draftComplete = false;
+    g.snakeDone = true;
+    g.pickIndex = -1;
+    g.deadline = null;
+    return { ok: true, poolName: g.name, count: pending.length };
+  }, toast);
+  if (txRes.ok) toast(`Reopened ${txRes.result.poolName} in Catch-Up mode (${txRes.result.count} skipped player(s) pending).`);
+  renderTabs();
+}
+
 async function togglePauseDraft(gid) {
   if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
   const txRes = await runLeagueTransaction((st) => {
@@ -2059,16 +2287,21 @@ async function togglePauseDraft(gid) {
     const g = st.draftGroups.find(x => x.id === gid);
     if (!g || !g.draftStarted || g.draftComplete) return { ok: false, error: "Draft is not active." };
     if (g.draftPaused) {
+      g.draftPaused = false;
+      g.pausedRemainingMs = null;
+      if (g.snakeDone || g.pickIndex < 0) {
+        g.deadline = null;
+        checkAndClosePoolIfDone(g, null);
+        return { ok: true, resumed: true, catchUp: !g.draftComplete, draftComplete: g.draftComplete, groupName: g.name, freshMs: 0 };
+      }
       const turn = getSnakeTurn(g.draftOrder, g.pickIndex);
       const freshMs = turn ? pickDurationMs(turn.playerId) : LATER_PICK_MS;
-      g.draftPaused = false;
       g.deadline = Date.now() + freshMs;
-      g.pausedRemainingMs = null;
       if (!checkAndClosePoolIfDone(g, turn ? turn.round : null)) {
         processAutoDraftQueue(g);
-        if (!g.draftComplete) sendDiscordTurnPing(g);
+        if (!g.draftComplete && !g.snakeDone) sendDiscordTurnPing(g);
       }
-      return { ok: true, resumed: true, draftComplete: g.draftComplete, groupName: g.name, freshMs };
+      return { ok: true, resumed: true, catchUp: !g.draftComplete && !!g.snakeDone, draftComplete: g.draftComplete, groupName: g.name, freshMs };
     } else {
       g.draftPaused = true;
       g.pausedRemainingMs = g.deadline ? Math.max(0, g.deadline - Date.now()) : 0;
@@ -2079,7 +2312,7 @@ async function togglePauseDraft(gid) {
     flushDeferredPings();
     const r = txRes.result;
     if (r.resumed) {
-      toast(r.draftComplete ? `${r.groupName} is now closed — all players done!` : `${r.groupName} timer restarted! (${fmtTime(r.freshMs)} for current turn in snake order)`);
+      toast(r.draftComplete ? `${r.groupName} is now closed — all players done!` : (r.catchUp ? `${r.groupName} resumed in Catch-Up mode for skipped players.` : `${r.groupName} timer restarted! (${fmtTime(r.freshMs)} for current turn in snake order)`));
     } else {
       toast(`${r.groupName} timer stopped (paused at ${fmtTime(r.pausedMs)}).`);
     }
@@ -3289,5 +3522,6 @@ Object.assign(window, {
   setAdminTradeHistFilter, onAdminTradeHistSearch, clearAdminTradeSelection,
   adminTogglePlayerTradeAccess, adminGrantAllEligibleTrades,
   adminGrantShownCompletedTrades, adminGrantSelectedTrades,
-  adminRevokeAllTradeAccess, adminToggleTradesAutoAllow, adminResetPlayerTrades
+  adminRevokeAllTradeAccess, adminToggleTradesAutoAllow, adminResetPlayerTrades,
+  claimMissedPickFromQueue, adminAutoPickMissedFromQueue, adminClearSkippedPlayer, adminReopenPoolForCatchUp
 });

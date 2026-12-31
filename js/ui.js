@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=44";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=44";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=44";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=45";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=45";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=45";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -63,17 +63,26 @@ export function viewAdmin(el) {
     </div>
 
     <div class="grid-2">
-      ${state.draftGroups.map(g => `
+      ${state.draftGroups.map(g => {
+        const _pendSkip = getPendingSkippedPlayers(g).length;
+        const _isCatchUp = g.draftStarted && !g.draftComplete && g.snakeDone && _pendSkip > 0;
+        const _badgeCls = g.draftComplete ? (_pendSkip > 0 ? 'b-amber' : 'b-green') : (g.draftStarted ? 'b-amber' : 'b-blue');
+        const _badgeTxt = g.draftComplete
+          ? (_pendSkip > 0 ? `🔒 CLOSED (${_pendSkip} skipped left)` : '🔒 POOL CLOSED')
+          : (_isCatchUp ? `⏳ CATCH-UP (${_pendSkip} skipped)` : (g.draftPaused ? 'PAUSED' : (g.draftStarted ? 'LIVE DRAFT' : 'WAITING')));
+        const _hasActiveTurn = g.draftStarted && !g.draftComplete && !g.snakeDone && g.pickIndex >= 0;
+        return `
         <div class="card">
-          <div class="card-header"><h2>${g.name}</h2><span class="badge ${g.draftComplete?'b-green':g.draftStarted?'b-amber':'b-blue'}">${g.draftStarted&&!g.draftComplete?'<span class="live-dot"></span> ':''}${g.draftComplete?'🔒 POOL CLOSED':g.draftPaused?'PAUSED':g.draftStarted?'LIVE DRAFT':'WAITING'}</span></div>
+          <div class="card-header"><h2>${g.name}</h2><span class="badge ${_badgeCls}">${g.draftStarted&&!g.draftComplete?'<span class="live-dot"></span> ':''}${_badgeTxt}</span></div>
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
             <button class="btn btn-success" ${g.playerIds.length>=2&&!g.draftStarted?'':'disabled'} onclick="startDraft(${g.id})">Start Draft</button>
-            <button class="btn btn-secondary" ${g.draftStarted&&!g.draftComplete?'':'disabled'} onclick="skipTurn(${g.id})">Skip Turn</button>
+            <button class="btn btn-secondary" ${_hasActiveTurn?'':'disabled'} onclick="skipTurn(${g.id})">Skip Turn</button>
             <button class="btn ${g.draftPaused?'btn-success':'btn-warning'}" ${g.draftStarted&&!g.draftComplete?'':'disabled'} onclick="togglePauseDraft(${g.id})">${g.draftPaused?'Resume Timer':'Stop Timer'}</button>
-            <button class="btn btn-primary" ${g.draftStarted&&!g.draftComplete&&!g.draftPaused?'':'disabled'} onclick="adminPingCurrentTurn(${g.id})">Ping Turn</button>
+            <button class="btn btn-primary" ${_hasActiveTurn&&!g.draftPaused?'':'disabled'} onclick="adminPingCurrentTurn(${g.id})">Ping Turn</button>
+            ${g.draftComplete && _pendSkip > 0 ? `<button class="btn btn-purple" onclick="adminReopenPoolForCatchUp(${g.id})">Reopen (Catch-Up)</button>` : ''}
           </div>
-        </div>
-      `).join("")}
+        </div>`;
+      }).join("")}
     </div>
 
 
@@ -119,7 +128,12 @@ export function viewAdmin(el) {
           <thead><tr><th>Player</th><th>Pool</th><th>Skipped Turns Owed</th><th>Roster</th><th>Budget Left</th><th>Action</th></tr></thead>
           <tbody>${_allSkipped.map(({ user, meta }) => {
             const g = state.draftGroups.find(x => x.id === meta.draftGroupId);
-            return `<tr><td><strong>${user.username}</strong></td><td>${g ? g.name : '-'}</td><td><span class="badge b-purple">${meta.missedPicks} skipped turn${meta.missedPicks > 1 ? 's' : ''}</span></td><td class="mono">${meta.roster.length}/10</td><td class="mono">${BUDGET - meta.pointsSpent} pts</td><td><button class="btn btn-success btn-sm" onclick="adminSelectForManualPick('${user.id}')">Give Mon</button></td></tr>`;
+            const _taken = g ? getDraftedInPool(g.id) : new Set();
+            const _qTop = (Array.isArray(meta.queue) ? meta.queue : [])
+              .map(n => String(n || "").replace(/[’`]/g, "'").replace(/\s+/g, " ").trim())
+              .map(n => POKEMON_POOL.find(p => p.name.toLowerCase() === n.toLowerCase()))
+              .find(p => p && !_taken.has(p.name.toLowerCase()) && (Number(meta.pointsSpent) || 0) + p.points <= BUDGET);
+            return `<tr><td><strong>${user.username}</strong></td><td>${g ? g.name : '-'}</td><td><span class="badge b-purple">${meta.missedPicks} skipped turn${meta.missedPicks > 1 ? 's' : ''}</span></td><td class="mono">${(meta.roster||[]).length}/10</td><td class="mono">${BUDGET - (Number(meta.pointsSpent)||0)} pts</td><td><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-success btn-sm" onclick="adminSelectForManualPick('${user.id}')">Give Mon</button>${_qTop ? `<button class="btn btn-purple btn-sm" onclick="adminAutoPickMissedFromQueue('${user.id}')" title="Draft ${_qTop.name} (${_qTop.points}p) from queue">Queue: ${_qTop.name}</button>` : ''}<button class="btn btn-danger btn-sm" onclick="adminClearSkippedPlayer('${user.id}')">Clear</button></div></td></tr>`;
           }).join("")}</tbody>
         </table></div>` : `<div class="card-sub">No skipped players right now.</div>`}
       </div>`;
@@ -188,11 +202,13 @@ export function viewDraftBoards(el, currentUser) {
   const isAdmin = currentUser && currentUser.role === "admin";
   el.innerHTML = `<div class="grid-2">${state.draftGroups.map(g => {
     const validOrder = (g.draftOrder || []).filter(pid => !!getUser(pid));
-    const turn = g.draftStarted && !g.draftComplete ? getSnakeTurn(validOrder, g.pickIndex) : null;
-    const turnUser = turn ? getUser(turn.playerId) : null;
     const poolMinCost = getMinAvailableCost(g.id);
+    const _dbSkipCnt = getPendingSkippedPlayers(g, poolMinCost).length;
+    const turn = g.draftStarted && !g.draftComplete && !g.snakeDone && g.pickIndex >= 0 ? getSnakeTurn(validOrder, g.pickIndex) : null;
+    const turnUser = turn ? getUser(turn.playerId) : null;
+    const _dbBadge = g.draftComplete ? '🔒 POOL CLOSED' : (g.snakeDone && _dbSkipCnt > 0 ? `⏳ CATCH-UP (${_dbSkipCnt})` : 'Snake Order');
     return `<div class="card">
-      <div class="card-header"><h2>${g.name} (${validOrder.length})</h2><span class="badge ${g.draftComplete?'b-green':'b-blue'}">${g.draftComplete?'🔒 POOL CLOSED':'Snake Order'}</span></div>
+      <div class="card-header"><h2>${g.name} (${validOrder.length})</h2><span class="badge ${g.draftComplete?'b-green':(g.snakeDone&&_dbSkipCnt>0?'b-amber':'b-blue')}">${_dbBadge}</span></div>
       ${renderSkippedPlayersBanner(g.id, false)}
       ${turn && turnUser?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • On the clock</div><div style="font-size:1.2rem;font-weight:800;">${turnUser.username}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:""}
       <div class="table-wrap"><table><thead><tr><th>#</th><th>Player</th><th>Pts</th><th>Drafted</th>${isAdmin?'<th>Remove</th>':''}</tr></thead><tbody>${validOrder.map((pid,i)=>{
@@ -270,7 +286,9 @@ export function viewPlayerDraft(el, currentUser) {
     return;
   }
   const g = state.draftGroups.find(x => x.id === m.draftGroupId);
-  const turn = g.draftStarted && !g.draftComplete ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
+  const _pdSkipCnt = getPendingSkippedPlayers(g).length;
+  const _isCatchUpPool = g.draftStarted && !g.draftComplete && g.snakeDone && _pdSkipCnt > 0;
+  const turn = g.draftStarted && !g.draftComplete && !g.snakeDone && g.pickIndex >= 0 ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
   const isMine = turn && turn.playerId === currentUser.id;
   el.innerHTML = `
     <div class="grid-4">
@@ -279,18 +297,22 @@ export function viewPlayerDraft(el, currentUser) {
       <div class="kpi"><div class="kpi-label">Drafted</div><div class="kpi-val">${m.roster.length} <span style="font-size:1rem;color:var(--text-dim);">/ 10</span></div><div class="kpi-bar"><span style="width:${m.roster.length*10}%;"></span></div></div>
       <div class="kpi"><div class="kpi-label">Budget Left</div><div class="kpi-val">${BUDGET-m.pointsSpent} <span style="font-size:1rem;color:var(--text-dim);">pts</span></div><div class="kpi-bar"><span style="width:${BUDGET-m.pointsSpent}%;"></span></div></div>
     </div>
-    ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • ${m.roster.length===0?'1st pick: 6 hrs':'Later picks: 2 hrs'}</div><div style="font-size:1.25rem;font-weight:800;">${isMine?'⚡ IT IS YOUR TURN TO DRAFT':(getUser(turn.playerId)?.username || 'Player')+' is picking...'}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:`<div class="card"><div class="card-sub">${g.draftComplete?'🔒 This draft pool is closed — all eligible players have finished drafting! Check your roster.':'Waiting for Admin to start the draft.'}</div></div>`}
+    ${turn?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • ${m.roster.length===0?'1st pick: 6 hrs':'Later picks: 2 hrs'}</div><div style="font-size:1.25rem;font-weight:800;">${isMine?'⚡ IT IS YOUR TURN TO DRAFT':(getUser(turn.playerId)?.username || 'Player')+' is picking...'}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:`<div class="card" style="${_isCatchUpPool?'border-color:rgba(245,158,11,0.45);':''}"><div class="card-sub">${g.draftComplete ? (_pdSkipCnt > 0 ? `🔒 Draft rounds ended — ${_pdSkipCnt} skipped player(s) can still claim their owed Pokémon below!` : '🔒 This draft pool is closed — all eligible players have finished drafting! Check your roster.') : (_isCatchUpPool ? `⏳ Regular rounds ended! Pool stays open until ${_pdSkipCnt} skipped player(s) claim their owed Pokémon.` : 'Waiting for Admin to start the draft.')}</div></div>`}
 
     ${isMine?`<div class="card"><div class="card-header"><h2>Make Your Draft Pick</h2><span class="badge b-green"><span class="live-dot" style="background:#34d399;box-shadow:0 0 8px #34d399;"></span> YOUR TURN</span></div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="pickName" list="monList" placeholder="Type Pokémon name..." oninput="previewPick()" /><datalist id="monList">${(() => { const _taken = getDraftedInPool(g.id); return POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p=>`<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join(""); })()}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="pickPass" type="password" placeholder="Enter your password" /></div></div><div id="pickPreview"></div><button class="btn btn-success" style="margin-top:14px;" onclick="submitPick()">Confirm Selection</button></div>`:""}
 
     ${(() => {
       const _mm = getMeta(currentUser.id);
       const _owed = _mm.missedPicks || 0;
-      const _canClaim = g.draftStarted && !g.draftComplete && !g.draftPaused && _owed > 0 && canPlayerDraftMore(g.id, currentUser.id);
+      const _canClaim = g.draftStarted && !g.draftPaused && _owed > 0 && canPlayerDraftMore(g.id, currentUser.id);
       if (!_canClaim) return "";
       const _taken = getDraftedInPool(g.id);
       const _opts = POKEMON_POOL.filter(p => !_taken.has(p.name.toLowerCase())).map(p => `<option value="${p.name}">${p.points} pts • ${p.types}</option>`).join("");
-      return `<div class="card" style="border:1px solid rgba(139,92,246,0.45);"><div class="card-header"><h2>Catch-Up Missed Turn Pick</h2><span class="badge b-purple">${_owed} missed pick${_owed>1?"s":""} available (pick anytime)</span></div><div class="card-sub" style="margin-bottom:12px;">You missed ${_owed} turn${_owed>1?"s":""}. Pick your Pokémon right now without waiting for your next turn.</div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="missedPickName" list="missedMonList" placeholder="Type Pokémon name..." oninput="previewMissedPick()" /><datalist id="missedMonList">${_opts}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="missedPickPass" type="password" placeholder="Enter your password" /></div></div><div id="missedPickPreview"></div><button class="btn btn-purple" style="margin-top:14px;" onclick="submitMissedPick()">Claim Missed Pick</button></div>`;
+      const _qBest = (Array.isArray(_mm.queue) ? _mm.queue : [])
+        .map(n => String(n || "").replace(/[’`]/g, "'").replace(/\s+/g, " ").trim())
+        .map(n => POKEMON_POOL.find(p => p.name.toLowerCase() === n.toLowerCase()))
+        .find(p => p && !_taken.has(p.name.toLowerCase()) && (Number(_mm.pointsSpent) || 0) + p.points <= BUDGET);
+      return `<div class="card" style="border:1px solid rgba(139,92,246,0.45);"><div class="card-header"><h2>Catch-Up Missed Turn Pick</h2><span class="badge b-purple">${_owed} missed pick${_owed>1?"s":""} available (pick anytime)</span></div><div class="card-sub" style="margin-bottom:12px;">You missed ${_owed} turn${_owed>1?"s":""}. Pick your Pokémon right now${g.snakeDone || g.draftComplete ? " so the pool can finish closing." : " without waiting for your next turn."}</div><div class="grid-2"><div class="form-group" style="margin:0;"><label>Pokémon Name</label><input id="missedPickName" list="missedMonList" placeholder="Type Pokémon name..." oninput="previewMissedPick()" /><datalist id="missedMonList">${_opts}</datalist></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="missedPickPass" type="password" placeholder="Enter your password" /></div></div><div id="missedPickPreview"></div><div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;"><button class="btn btn-purple" onclick="submitMissedPick()">Claim Missed Pick</button>${_qBest ? `<button class="btn btn-success" onclick="claimMissedPickFromQueue()">⚡ Claim #1 Queue (${_qBest.name} • ${_qBest.points}p)</button>` : ""}</div></div>`;
     })()}
     ${renderSkippedPlayersBanner(g.id, false)}
     <div class="card queue-card">
@@ -299,10 +321,10 @@ export function viewPlayerDraft(el, currentUser) {
           <h2>My Draft Queue (Max 15 Slots)</h2>
           <div class="card-sub">When your turn timer starts, your #1 queued Pokémon is auto-drafted immediately with no password needed. Remaining queued Pokémon stay in place and taken ones vanish automatically.</div>
         </div>
-        <span class="badge b-purple mono">${((m.queue || []).filter(n => { const s = String(n || "").trim().toLowerCase(); return s && !getDraftedInPool(g.id).has(s); })).length} / 15</span>
+        <span class="badge b-purple mono">${((m.queue || []).filter(n => { const s = String(n || "").replace(/[’`]/g, "'").replace(/\s+/g, " ").trim().toLowerCase(); return s && !getDraftedInPool(g.id).has(s); })).length} / 15</span>
       </div>
       <div class="queue-add-row">
-        <input id="queueInput" list="queueMonList" placeholder="Search & add Pokémon to queue..." />
+        <input id="queueInput" list="queueMonList" placeholder="Search & add Pokémon to queue..." onkeydown="if(event.key==='Enter'){event.preventDefault();addToQueue();}" />
         <datalist id="queueMonList">${(() => {
           const _taken = getDraftedInPool(g.id);
           const _inQ = new Set((m.queue || []).map(x => String(x || "").trim().toLowerCase()).filter(Boolean));
@@ -314,7 +336,7 @@ export function viewPlayerDraft(el, currentUser) {
       <div class="queue-list">
         ${(() => {
           const _taken = getDraftedInPool(g.id);
-          const q = (m.queue || []).map(n => String(n || "").trim()).filter(n => n && !_taken.has(n.toLowerCase()));
+          const q = (m.queue || []).map(n => String(n || "").replace(/[’`]/g, "'").replace(/\s+/g, " ").trim()).filter(n => n && !_taken.has(n.toLowerCase()));
           if (!q.length) return `<div style="padding:14px;text-align:center;color:var(--text-dim);font-size:0.86rem;">Your queue is empty. Add up to 15 backup Pokémon in priority order.</div>`;
           return q.map((name, i) => {
             const pObj = POKEMON_POOL.find(x => x.name.toLowerCase() === name.toLowerCase());

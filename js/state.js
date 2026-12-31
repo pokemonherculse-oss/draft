@@ -22,15 +22,15 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=44";
-import { POKEMON_POOL } from "./pokemon.js?v=44";
+} from "./config.js?v=45";
+import { POKEMON_POOL } from "./pokemon.js?v=45";
 
 export function defaultState() {
   return {
     users: [], // Admin is authenticated via Firebase Auth, NOT stored here
     draftGroups: [
-      { id: 1, name: "Draft Pool A", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null },
-      { id: 2, name: "Draft Pool B", playerIds: [], draftOrder: [], draftStarted: false, draftComplete: false, pickIndex: 0, deadline: null }
+      { id: 1, name: "Draft Pool A", playerIds: [], draftOrder: [], draftStarted: false, snakeDone: false, draftComplete: false, pickIndex: 0, deadline: null },
+      { id: 2, name: "Draft Pool B", playerIds: [], draftOrder: [], draftStarted: false, snakeDone: false, draftComplete: false, pickIndex: 0, deadline: null }
     ],
     battleGroups: [
       { id: 1, name: "Group A", playerIds: [] },
@@ -249,7 +249,12 @@ export function getSnakeTurn(order, idx) {
 export function getDraftedInPool(gid) {
   const g = state.draftGroups.find(x => x.id === gid);
   const s = new Set();
-  if (g) g.playerIds.forEach(pid => getMeta(pid).roster.forEach(r => s.add(r.name.toLowerCase())));
+  if (g && Array.isArray(g.playerIds)) {
+    g.playerIds.forEach(pid => {
+      const roster = getMeta(pid).roster;
+      if (Array.isArray(roster)) roster.forEach(r => { if (r && r.name) s.add(String(r.name).toLowerCase()); });
+    });
+  }
   return s;
 }
 
@@ -269,14 +274,37 @@ export function getMinAvailableCost(gid, takenSet = null) {
 export function canPlayerDraftMore(gid, pid, cachedMinCost = null) {
   const m = getMeta(pid);
   if (!m) return false;
-  if (m.roster.length >= MAX_PICK_MONS) return false;
-  const budgetLeft = BUDGET - (m.pointsSpent || 0);
+  const rosterLen = Array.isArray(m.roster) ? m.roster.length : 0;
+  if (rosterLen >= MAX_PICK_MONS) return false;
+  const budgetLeft = BUDGET - (Number(m.pointsSpent) || 0);
   if (budgetLeft <= 0) return false;
   const minCost = cachedMinCost !== null ? cachedMinCost : getMinAvailableCost(gid);
   return budgetLeft >= minCost;
 }
 
+export function getPendingSkippedPlayers(group, cachedMinCost = null) {
+  if (!group) return [];
+  const minCost = cachedMinCost !== null ? cachedMinCost : getMinAvailableCost(group.id);
+  const seen = new Set();
+  const ids = [];
+  const pools = [
+    ...(Array.isArray(group.playerIds) ? group.playerIds : []),
+    ...(Array.isArray(group.draftOrder) ? group.draftOrder : [])
+  ];
+  for (let i = 0; i < pools.length; i++) {
+    const pid = pools[i];
+    if (!pid || seen.has(pid)) continue;
+    seen.add(pid);
+    const m = getMeta(pid);
+    if ((m.missedPicks || 0) > 0 && canPlayerDraftMore(group.id, pid, minCost)) {
+      ids.push(pid);
+    }
+  }
+  return ids;
+}
+
 export function findNextEligible(g, start) {
+  if (!g || !Array.isArray(g.draftOrder) || !g.draftOrder.length) return -1;
   const max = g.draftOrder.length * MAX_PICK_MONS;
   const minCost = getMinAvailableCost(g.id);
   if (!Number.isFinite(minCost)) return -1;
@@ -376,7 +404,7 @@ export async function claimTurnPingLock(groupId, pingKey) {
       const idx = groups.findIndex(x => x.id === groupId);
       if (idx === -1) return false;
       const g = groups[idx];
-      if (!g.draftStarted || g.draftComplete || g.draftPaused) return false;
+      if (!g.draftStarted || g.draftComplete || g.draftPaused || g.snakeDone || g.pickIndex < 0) return false;
       if (g.lastPingKey === pingKey) return false;
       const sentKeys = Array.isArray(g.sentWebhookKeys) ? [...g.sentWebhookKeys] : [];
       if (sentKeys.includes(pingKey)) return false;
@@ -457,7 +485,9 @@ export async function markLastPingKeyInFirestore(groupId, pingKey) {
 
 export async function savePlayerQueue(uid, queueArray, onError) {
   if (!uid) return false;
-  const cleanQ = Array.isArray(queueArray) ? queueArray.map(x => String(x || "").trim()).filter(Boolean) : [];
+  const cleanQ = Array.isArray(queueArray)
+    ? queueArray.map(x => String(x || "").replace(/[’`]/g, "'").replace(/\s+/g, " ").trim()).filter(Boolean)
+    : [];
   getMeta(uid).queue = cleanQ;
   lastLocalSaveTs = Date.now();
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -482,6 +512,84 @@ export async function savePlayerQueue(uid, queueArray, onError) {
   } finally {
     pendingSaves = Math.max(0, pendingSaves - 1);
   }
+}
+
+export function mutatePlayerQueue(uid, poolId, mutatorFn, onError) {
+  const exec = async () => {
+    if (!uid) return { ok: false, error: "Missing player ID." };
+    const norm = (v) => String(v || "").replace(/[’`]/g, "'").replace(/\s+/g, " ").trim();
+    const getTakenFrom = (data, gid) => {
+      const s = new Set();
+      const g = Array.isArray(data.draftGroups) ? data.draftGroups.find(x => x.id === gid) : null;
+      if (g && Array.isArray(g.playerIds)) {
+        g.playerIds.forEach(pid => {
+          const pm = data.playersMeta && data.playersMeta[pid];
+          if (pm && Array.isArray(pm.roster)) {
+            pm.roster.forEach(r => { if (r && r.name) s.add(norm(r.name).toLowerCase()); });
+          }
+        });
+      }
+      return s;
+    };
+
+    if (!db || !leagueDocRef) {
+      const taken = getTakenFrom(state, poolId);
+      const curQ = (Array.isArray(getMeta(uid).queue) ? getMeta(uid).queue : [])
+        .map(norm)
+        .filter(n => n && !taken.has(n.toLowerCase()));
+      const out = mutatorFn(curQ, taken, state);
+      if (!out || out.error) {
+        if (out && out.error && onError) onError(out.error);
+        return { ok: false, error: out?.error || "Queue unchanged." };
+      }
+      const nextQ = Array.isArray(out.queue) ? out.queue.map(norm).filter(Boolean) : curQ;
+      getMeta(uid).queue = nextQ;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return { ok: true, queue: nextQ, meta: out.meta || {} };
+    }
+
+    if (auth && !auth.currentUser) {
+      try { await signInAnonymously(auth); } catch (e) {}
+    }
+    let resultOut = null;
+    pendingSaves++;
+    try {
+      const ok = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(leagueDocRef);
+        const data = snap.exists() ? snap.data() : state;
+        const taken = getTakenFrom(data, poolId);
+        const pm = (data.playersMeta && data.playersMeta[uid]) ? data.playersMeta[uid] : {};
+        const curQ = (Array.isArray(pm.queue) ? pm.queue : [])
+          .map(norm)
+          .filter(n => n && !taken.has(n.toLowerCase()));
+        resultOut = mutatorFn(curQ, taken, data);
+        if (!resultOut || resultOut.error) return false;
+        const nextQ = Array.isArray(resultOut.queue) ? resultOut.queue.map(norm).filter(Boolean) : curQ;
+        resultOut._savedQueue = nextQ;
+        tx.update(leagueDocRef, { [`playersMeta.${uid}.queue`]: nextQ });
+        return true;
+      });
+      if (ok && resultOut) {
+        getMeta(uid).queue = resultOut._savedQueue;
+        lastLocalSaveTs = Date.now();
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        return { ok: true, queue: resultOut._savedQueue, meta: resultOut.meta || {} };
+      } else {
+        if (resultOut && resultOut.error && onError) onError(resultOut.error);
+        return { ok: false, error: resultOut?.error || null };
+      }
+    } catch (err) {
+      console.error("Queue transaction error:", err);
+      const code = err?.code ? ` (${err.code})` : "";
+      if (onError) onError(`Failed to save queue${code} — please try again.`);
+      return { ok: false, error: err?.message || "Queue save failed" };
+    } finally {
+      pendingSaves = Math.max(0, pendingSaves - 1);
+    }
+  };
+  const next = _localTxChain.then(exec, exec);
+  _localTxChain = next.catch(() => {});
+  return next;
 }
 
 let _localTxChain = Promise.resolve();
