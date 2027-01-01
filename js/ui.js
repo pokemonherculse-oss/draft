@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=50";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=50";
-import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=50";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=51";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=51";
+import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=51";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -38,6 +38,7 @@ function renderSkippedPlayersBanner(poolId, isAdmin = false) {
 
 export function viewAdmin(el) {
   const ps = getPlayers();
+  const full = ps.length === MAX_PLAYERS;
   const specs = getSpectators();
   const inDraftCount = ps.filter(p => !!getMeta(p.id).draftGroupId).length;
   const unassignedCount = ps.filter(p => !getMeta(p.id).draftGroupId).length;
@@ -363,6 +364,19 @@ export function viewPlayerDraft(el, currentUser) {
           }).join("");
         })()}
       </div>
+    </div>
+    <div class="card" style="margin-top:18px;">
+      <div class="card-header">
+        <div>
+          <h2>Account Password Reset</h2>
+          <div class="card-sub">No old password needed. Enter a new password (min 6 chars) to use for signing in, picks, drops, claims, and trades.</div>
+        </div>
+      </div>
+      <div class="grid-2" style="margin-bottom:12px;">
+        <div class="form-group" style="margin:0;"><label>New Password (min 6)</label><input id="myNewPass" type="password" placeholder="Enter new password" /></div>
+        <div class="form-group" style="margin:0;"><label>Confirm New Password</label><input id="myNewPassConfirm" type="password" placeholder="Re-enter new password" /></div>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="resetMyPassword()">Reset My Password</button>
     </div>`;
 }
 
