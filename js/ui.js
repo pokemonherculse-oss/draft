@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=49";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=49";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=49";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=50";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=50";
+import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=50";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -37,16 +37,18 @@ function renderSkippedPlayersBanner(poolId, isAdmin = false) {
 }
 
 export function viewAdmin(el) {
-  const ps = getPlayers(), full = ps.length === MAX_PLAYERS;
+  const ps = getPlayers();
+  const specs = getSpectators();
+  const inDraftCount = ps.filter(p => !!getMeta(p.id).draftGroupId).length;
   const unassignedCount = ps.filter(p => !getMeta(p.id).draftGroupId).length;
-  const pct = Math.round((ps.length / MAX_PLAYERS) * 100);
+  const draftPct = Math.round((inDraftCount / MAX_PLAYERS) * 100);
   const wkPct = Math.round((state.currentWeek / TOTAL_WEEKS) * 100);
 
   el.innerHTML = `
     <div class="grid-4">
-      <div class="kpi"><div class="kpi-label">Registered Players</div><div class="kpi-val">${ps.length} <span style="font-size:1rem;color:var(--text-dim);">/ 32</span></div><div class="kpi-bar"><span style="width:${pct}%;"></span></div></div>
+      <div class="kpi"><div class="kpi-label">Season 1 • In Draft</div><div class="kpi-val">${inDraftCount} <span style="font-size:1rem;color:var(--text-dim);">/ 32</span></div><div class="kpi-bar"><span style="width:${draftPct}%;"></span></div><div class="card-sub" style="margin-top:4px;">${unassignedCount > 0 ? `${unassignedCount} unassigned` : "All draft slots synced"}</div></div>
+      <div class="kpi"><div class="kpi-label">Spectators</div><div class="kpi-val">${specs.length}</div><div class="kpi-bar"><span style="width:${specs.length ? 100 : 0}%;background:linear-gradient(90deg,#a855f7,#ec4899);"></span></div><div class="card-sub" style="margin-top:4px;">Read-only viewers</div></div>
       <div class="kpi"><div class="kpi-label">Draft Pools</div><div class="kpi-val">2 <span style="font-size:1rem;color:var(--text-dim);">× 16</span></div><div class="kpi-bar"><span style="width:${state.draftRolled?100:0}%;"></span></div></div>
-      <div class="kpi"><div class="kpi-label">Battle Groups</div><div class="kpi-val">4 <span style="font-size:1rem;color:var(--text-dim);">× 8</span></div><div class="kpi-bar"><span style="width:${state.battleRolled?100:0}%;"></span></div></div>
       <div class="kpi"><div class="kpi-label">Season Progress</div><div class="kpi-val">Week ${state.currentWeek} <span style="font-size:1rem;color:var(--text-dim);">/ 7</span></div><div class="kpi-bar"><span style="width:${wkPct}%;"></span></div></div>
     </div>
 
@@ -59,6 +61,7 @@ export function viewAdmin(el) {
         <button class="btn btn-warning" ${unassignedCount>0?'':'disabled'} onclick="rollDraftPools()">1. Assign Unassigned → 2 Pools (${unassignedCount})</button>
         <button class="btn btn-success" ${unassignedCount>0?'':'disabled'} onclick="adminBulkAssignToDraft()">+ Bulk Add Unassigned (${unassignedCount})</button>
         <button class="btn btn-purple" ${state.draftRolled?'':'disabled'} onclick="rollDraftOrders()">2. Reroll Snake Order</button>
+        ${unassignedCount > 0 ? `<button class="btn btn-secondary" onclick="adminConvertUnassignedToSpectators()">👁️ Convert Unassigned → Spectators (${unassignedCount})</button>` : ""}
       </div>
     </div>
 
@@ -429,14 +432,47 @@ export function renderPoolRows() {
 }
 export function viewAllPlayerNames(el) {
   const ps = getPlayers();
+  const specs = getSpectators();
+  const unassigned = ps.filter(p => !getMeta(p.id).draftGroupId);
   el.innerHTML = `
     <div class="card">
       <div class="card-header">
-        <h2>All Players (${ps.length})</h2>
-        <span class="badge b-blue">Names Only</span>
+        <div>
+          <h2>Draft Players (${ps.length})</h2>
+          <div class="card-sub">Players inside Pool A or Pool B are protected. Unassigned accounts can be converted to Spectators without touching any draft data.</div>
+        </div>
+        ${unassigned.length ? `<button class="btn btn-purple btn-sm" onclick="adminConvertUnassignedToSpectators()">👁️ Convert All Unassigned (${unassigned.length})</button>` : `<span class="badge b-green">All in Draft</span>`}
       </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;">
-        ${ps.map(p => `<div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.2);text-align:center;font-weight:700;font-size:0.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${p.username}</div>`).join("") || `<div style="grid-column:1/-1;text-align:center;color:var(--text-dim);padding:20px;">No players registered yet.</div>`}
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;">
+        ${ps.map(p => {
+          const gid = getMeta(p.id).draftGroupId;
+          const tag = gid ? (gid === 1 ? "Pool A" : "Pool B") : "Unassigned";
+          return `<div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.2);text-align:center;">
+            <div style="font-weight:700;font-size:0.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${p.username}</div>
+            <div style="margin-top:6px;display:flex;justify-content:center;gap:6px;align-items:center;flex-wrap:wrap;">
+              <span class="badge ${gid ? "b-blue" : "b-amber"}" style="font-size:0.7rem;">${tag}</span>
+              ${!gid ? `<button class="btn btn-purple btn-sm" style="padding:2px 8px;font-size:0.7rem;" onclick="adminSetUserRole('${p.id}', 'spectator')">Make Spectator</button>` : ""}
+            </div>
+          </div>`;
+        }).join("") || `<div style="grid-column:1/-1;text-align:center;color:var(--text-dim);padding:20px;">No players registered yet.</div>`}
+      </div>
+    </div>
+    <div class="card" style="margin-top:18px;">
+      <div class="card-header">
+        <div>
+          <h2>Spectators (${specs.length})</h2>
+          <div class="card-sub">Read-only accounts who can view Draft Boards, Players Picks, Leaderboards, Schedule, Playoffs, Trades, and Pokémon Pool.</div>
+        </div>
+        <span class="badge b-purple">View Only</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;">
+        ${specs.map(s => `<div style="padding:10px 12px;border-radius:10px;background:rgba(88,28,135,0.22);border:1px solid rgba(168,85,247,0.35);text-align:center;">
+          <div style="font-weight:700;font-size:0.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${s.username}</div>
+          <div style="margin-top:6px;display:flex;justify-content:center;gap:6px;align-items:center;">
+            <span class="badge b-purple" style="font-size:0.7rem;">Spectator</span>
+            <button class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:0.7rem;" onclick="adminSetUserRole('${s.id}', 'player')">Make Player</button>
+          </div>
+        </div>`).join("") || `<div style="grid-column:1/-1;text-align:center;color:var(--text-dim);padding:16px;">No spectators yet.</div>`}
       </div>
     </div>`;
 }
@@ -1109,6 +1145,46 @@ export function viewTrades(el, currentUser) {
     if (histSearchEl && _admHistSearch) histSearchEl.value = _admHistSearch;
     renderAdminTradeRows();
     renderAdminTradeHistoryRows();
+    return;
+  }
+
+  // ================= SPECTATOR READ-ONLY TRADES VIEW =================
+  if (currentUser.role === "spectator") {
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>🔁 Trades (Spectator View)</h2>
+            <div class="card-sub">Read-only view of all pending requests and completed trades across Pool A and Pool B.</div>
+          </div>
+          <span class="badge b-purple">View Only</span>
+        </div>
+        <div class="grid-4" style="margin-top:12px;">
+          <div class="kpi"><div class="kpi-label">Pending Requests</div><div class="kpi-val">${pendingReqs.length}</div></div>
+          <div class="kpi"><div class="kpi-label">Completed Trades</div><div class="kpi-val">${tradeHistory.length}</div></div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:18px;">
+        <div class="card-header"><h2>Pending Player Trade Requests (${pendingReqs.length})</h2></div>
+        ${pendingReqs.length ? `<div class="table-wrap"><table>
+          <thead><tr><th>Sent</th><th>Pool</th><th>From</th><th>Gives</th><th>To</th><th>Wants</th></tr></thead>
+          <tbody>${pendingReqs.map(r => {
+            const fp = getMeta(r.fromId).draftGroupId || r.fromPoolId || null;
+            return `<tr>
+              <td style="font-size:0.78rem;color:var(--text-dim);">${_fmtTradeTime(r.createdAt)}</td>
+              <td><span class="badge b-blue">${fp === 1 ? "Pool A" : fp === 2 ? "Pool B" : "-"}</span></td>
+              <td><strong>${r.fromName}</strong></td>
+              <td>${r.giveMon} (${r.givePts}p)</td>
+              <td><strong>${r.toName}</strong></td>
+              <td>${r.wantMon} (${r.wantPts}p)</td>
+            </tr>`;
+          }).join("")}</tbody>
+        </table></div>` : `<div class="card-sub">No pending trade requests.</div>`}
+      </div>
+      <div class="card" style="margin-top:18px;">
+        <div class="card-header"><h2>Completed Trade History (${tradeHistory.length})</h2></div>
+        ${_renderTradeHistoryTable(tradeHistory)}
+      </div>`;
     return;
   }
 

@@ -22,8 +22,8 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=49";
-import { POKEMON_POOL } from "./pokemon.js?v=49";
+} from "./config.js?v=50";
+import { POKEMON_POOL } from "./pokemon.js?v=50";
 
 export function defaultState() {
   return {
@@ -222,6 +222,7 @@ export function initFirebase(onSync, onAuthRestore) {
 }
 
 export const getPlayers = () => state.users.filter(u => u.role === "player");
+export const getSpectators = () => state.users.filter(u => u.role === "spectator");
 export const getUser = (id) => state.users.find(u => u.id === id);
 
 export function getMeta(uid) {

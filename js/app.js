@@ -12,15 +12,15 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=49";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=49";
+} from "./config.js?v=50";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=50";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
-  getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
+  getPlayers, getSpectators, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, mutatePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
-} from "./state.js?v=49";
+} from "./state.js?v=50";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
@@ -29,7 +29,7 @@ import {
   toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
   setAdminTradeHistFilter, onAdminTradeHistSearch,
   getAdminTradeShownCompletedIds, getAdminTradeSelectedIds, clearAdminTradeSelection
-} from "./ui.js?v=49";
+} from "./ui.js?v=50";
 
 let currentUser = null;
 let currentTab = "";
@@ -135,10 +135,10 @@ function finishLogin(user, silent = false) {
   document.getElementById("navUsername").textContent = user.username;
   const rb = document.getElementById("roleBadge");
   rb.textContent = user.role.toUpperCase();
-  rb.className = "badge " + (user.role === "admin" ? "b-amber" : "b-blue");
+  rb.className = "badge " + (user.role === "admin" ? "b-amber" : user.role === "spectator" ? "b-purple" : "b-blue");
   const dBtn = document.getElementById("navDiscordBtn");
   if (dBtn) dBtn.classList.toggle("hidden", user.role === "admin");
-  currentTab = user.role === "admin" ? "admin" : "player_draft";
+  currentTab = user.role === "admin" ? "admin" : user.role === "spectator" ? "draft_boards" : "player_draft";
   renderTabs();
   if (tickTimer) clearInterval(tickTimer);
   tickTimer = setInterval(() => {
@@ -229,17 +229,30 @@ function renderTabs() {
         { id: "trades", label: "Trades" },
         { id: "pool", label: "Pokémon Pool (365)" }
       ]
-    : [
-        { id: "player_draft", label: "My Draft Pool" },
-        { id: "my_roster", label: "My 12 Slots" },
-        { id: "players_picks", label: "Players Picks" },
-        { id: "leaderboard", label: "Leaderboards & Groups" },
-        { id: "my_matchup", label: "Matchups & Steal" },
-        { id: "playoffs", label: "Playoffs" },
-        { id: "pool", label: "Pokémon Pool (365)" },
-        ...(!getMeta(currentUser.id).tradesFinished ? [{ id: "trades", label: "Trades" }] : []),
-        { id: "discord_pings", label: "Discord Pings" }
-      ];
+    : currentUser.role === "spectator"
+      ? [
+          { id: "draft_boards", label: "Draft Boards" },
+          { id: "players_picks", label: "Players Picks" },
+          { id: "leaderboard", label: "Leaderboards & Groups" },
+          { id: "weeks", label: "7-Week Schedule" },
+          { id: "playoffs", label: "Playoffs" },
+          { id: "trades", label: "Trades (View)" },
+          { id: "pool", label: "Pokémon Pool (365)" }
+        ]
+      : [
+          { id: "player_draft", label: "My Draft Pool" },
+          { id: "my_roster", label: "My 12 Slots" },
+          { id: "players_picks", label: "Players Picks" },
+          { id: "leaderboard", label: "Leaderboards & Groups" },
+          { id: "my_matchup", label: "Matchups & Steal" },
+          { id: "playoffs", label: "Playoffs" },
+          { id: "pool", label: "Pokémon Pool (365)" },
+          ...(!getMeta(currentUser.id).tradesFinished ? [{ id: "trades", label: "Trades" }] : []),
+          { id: "discord_pings", label: "Discord Pings" }
+        ];
+  if (currentUser.role === "spectator" && ["admin", "all_names", "player_draft", "my_roster", "my_matchup", "discord_pings"].includes(currentTab)) {
+    currentTab = "draft_boards";
+  }
   if (currentUser.role !== "admin" && currentTab === "trades" && getMeta(currentUser.id).tradesFinished) {
     currentTab = "player_draft";
   }
@@ -293,6 +306,34 @@ async function resetMyPassword() {
     toast("Password updated! Use your new password for trades and picks.");
   }
   renderTabs();
+}
+
+
+async function adminSetUserRole(pid, newRole) {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const u = getUser(pid);
+  if (!u || u.role === "admin") return toast("Player not found.");
+  const m = getMeta(pid);
+  if (newRole === "spectator" && m.draftGroupId) {
+    return toast(`Cannot convert "${u.username}" — they are in an active draft pool.`);
+  }
+  const label = newRole === "spectator" ? "Spectator" : "Player";
+  if (!confirm(`Convert "${u.username}" to ${label}?\n(No draft data, rosters, or trades will be changed.)`)) return;
+  u.role = newRole;
+  renderTabs();
+  const ok = await saveState(toast);
+  if (ok) toast(`${u.username} is now a ${label}.`);
+}
+
+async function adminConvertUnassignedToSpectators() {
+  if (!currentUser || currentUser.role !== "admin") return toast("Admin only.");
+  const unassigned = getPlayers().filter(p => !getMeta(p.id).draftGroupId);
+  if (!unassigned.length) return toast("All players are currently in a draft pool.");
+  if (!confirm(`Convert ${unassigned.length} unassigned account(s) (NOT in any draft pool) to Spectators?\n\nExisting draft members, pools, rosters, and trades will NOT be touched.`)) return;
+  unassigned.forEach(u => { u.role = "spectator"; });
+  renderTabs();
+  const ok = await saveState(toast);
+  if (ok) toast(`Converted ${unassigned.length} account(s) to Spectators!`);
 }
 
 function switchTab(id) {
@@ -582,6 +623,7 @@ function previewPick() {
 
 let _submittingPick = false;
 async function submitPick() {
+  if (!currentUser || currentUser.role !== "player") return;
   if (_submittingPick) return;
   _submittingPick = true;
   try {
@@ -662,6 +704,7 @@ function previewMissedPick() {
 
 let _submittingMissedPick = false;
 async function submitMissedPick() {
+  if (!currentUser || currentUser.role !== "player") return;
   if (_submittingMissedPick) return;
   _submittingMissedPick = true;
   try {
@@ -792,7 +835,7 @@ Object.assign(window, {
   setAuthMode, handleRegister, handleLogin, logout, switchTab,
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
-  generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
+  generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminSetUserRole, adminConvertUnassignedToSpectators, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
   openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, resetMyPassword,
   sendCustomDiscordPing, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue, togglePauseDraft
 });
@@ -2009,6 +2052,7 @@ function pruneTakenFromPoolQueues(poolId, monNameLower) {
 }
 
 async function addToQueue() {
+  if (!currentUser || currentUser.role !== "player") return;
   if (!currentUser || currentUser.role === "admin") return;
   const input = document.getElementById("queueInput");
   if (!input) return;
@@ -2470,6 +2514,7 @@ function previewDropFreeAgent() {
 
 let _droppingFA = false;
 async function submitDropFreeAgent() {
+  if (!currentUser || currentUser.role !== "player") return;
   if (_droppingFA) return;
   _droppingFA = true;
   try {
@@ -2629,6 +2674,7 @@ function selectFreeAgentForClaim(monName) {
 
 let _claimingFA = false;
 async function submitClaimFreeAgent() {
+  if (!currentUser || currentUser.role !== "player") return;
   if (_claimingFA) return;
   _claimingFA = true;
   try {
@@ -2780,6 +2826,7 @@ function previewBenchTrade() {
 
 let _submittingBenchTrade = false;
 async function submitBenchTrade() {
+  if (!currentUser || currentUser.role !== "player") return;
   if (_submittingBenchTrade) return;
   _submittingBenchTrade = true;
   try {
@@ -2967,6 +3014,7 @@ function previewPlayerTrade() {
 
 let _sendingTradeReq = false;
 async function submitPlayerTradeRequest() {
+  if (!currentUser || currentUser.role !== "player") return;
   if (_sendingTradeReq) return;
   _sendingTradeReq = true;
   try {
