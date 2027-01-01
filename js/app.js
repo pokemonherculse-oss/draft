@@ -12,15 +12,15 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=45";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=45";
+} from "./config.js?v=49";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=49";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, mutatePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
-} from "./state.js?v=45";
+} from "./state.js?v=49";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
@@ -29,7 +29,7 @@ import {
   toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
   setAdminTradeHistFilter, onAdminTradeHistSearch,
   getAdminTradeShownCompletedIds, getAdminTradeSelectedIds, clearAdminTradeSelection
-} from "./ui.js?v=45";
+} from "./ui.js?v=49";
 
 let currentUser = null;
 let currentTab = "";
@@ -260,6 +260,39 @@ function renderTabs() {
   if (currentTab === "pool") return viewPool(b, currentUser);
   if (currentTab === "trades") return viewTrades(b, currentUser);
   if (currentTab === "discord_pings") return viewDiscordPings(b, currentUser);
+}
+
+let _renderTabsTimer = null;
+function scheduleRenderTabs(delayMs = 80) {
+  if (_renderTabsTimer) clearTimeout(_renderTabsTimer);
+  _renderTabsTimer = setTimeout(() => {
+    _renderTabsTimer = null;
+    if (currentUser) renderTabs();
+  }, delayMs);
+}
+
+
+async function resetMyPassword() {
+  if (!currentUser || currentUser.role === "admin") return;
+  const newEl = document.getElementById("myNewPass");
+  const confEl = document.getElementById("myNewPassConfirm");
+  const newPass = newEl ? newEl.value.trim() : "";
+  const confPass = confEl ? confEl.value.trim() : "";
+
+  if (newPass.length < 6) return toast("New password must be at least 6 characters.");
+  if (newPass !== confPass) return toast("New passwords do not match.");
+
+  const u = state.users.find(x => x.id === currentUser.id);
+  if (!u) return toast("Account not found.");
+  u.password = newPass;
+  currentUser.password = newPass;
+  if (newEl) newEl.value = "";
+  if (confEl) confEl.value = "";
+  const ok = await saveState(toast);
+  if (ok) {
+    toast("Password updated! Use your new password for trades and picks.");
+  }
+  renderTabs();
 }
 
 function switchTab(id) {
@@ -760,7 +793,7 @@ Object.assign(window, {
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
   generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
-  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile,
+  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, resetMyPassword,
   sendCustomDiscordPing, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue, togglePauseDraft
 });
 
@@ -786,7 +819,7 @@ initFirebase(
     // Passive Firestore snapshots sync UI + arm the atomic 4.5s Turn Ping Watchdog (rescues missed turn pings via Firestore transaction)
     scheduleQueueAutoDraftWatchdog();
     scheduleTurnPingWatchdog();
-    if (currentUser) renderTabs();
+    if (currentUser) scheduleRenderTabs();
   },
   (adminUser) => {
     // Firebase Auth confirmed active admin session
@@ -1156,7 +1189,10 @@ function flushDeferredPings() {
   _deferredToastBuffer = null;
   if (Array.isArray(tbuf)) tbuf.forEach(m => toast(m));
   if (!Array.isArray(buf)) return;
-  buf.forEach(item => postDiscordWebhook(item.groupId, item.payload, item.dedupKey, item.onSuccess, item.opts || {}));
+  // Let the browser paint the updated UI frame before firing Discord webhooks
+  setTimeout(() => {
+    buf.forEach(item => postDiscordWebhook(item.groupId, item.payload, item.dedupKey, item.onSuccess, item.opts || {}));
+  }, 60);
 }
 function discardDeferredPings() {
   _deferredPingBuffer = null;
@@ -1246,7 +1282,7 @@ function postDiscordWebhook(groupId, payloadOrContent, dedupKey = null, onSucces
     : { allowed_mentions: { parse: ["users"] }, ...payloadOrContent };
   const effectiveKey = dedupKey || `auto_${groupId}_${JSON.stringify(payload).slice(0, 120)}`;
   const isAutoTurnPing = String(effectiveKey).startsWith("turn_") && !String(effectiveKey).startsWith("turn_manual_");
-  if (!opts.lockAlreadyClaimed && _hasSentWebhookKey(group, effectiveKey)) return Promise.resolve(false);
+  if (!opts.lockAlreadyClaimed && (_hasSentWebhookKey(group, effectiveKey) || (isAutoTurnPing && group && group.lastPingKey === effectiveKey))) return Promise.resolve(false);
   // Mark in-memory immediately to prevent same-tab double-send
   _sentWebhookKeys.add(effectiveKey);
   if (isAutoTurnPing) _sentPingKeys.add(effectiveKey);
@@ -1577,7 +1613,7 @@ function scheduleTurnPingWatchdog() {
       latestG.lastPingKey = pingKey;
       _sentPingKeys.add(pingKey);
       sendDiscordTurnPing(latestG, false, true);
-    }, 9000);
+    }, 14000);
     _turnWatchdogTimers[gid] = { pingKey, timer };
   });
 }

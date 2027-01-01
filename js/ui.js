@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=45";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=45";
-import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=45";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=49";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=49";
+import { state, getPlayers, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=49";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -365,7 +365,20 @@ export function viewPlayerDraft(el, currentUser) {
 
 export function viewPlayerRoster(el, currentUser) {
   const m = getMeta(currentUser.id);
-  el.innerHTML = `<div class="card"><div class="card-header"><div><h2>My 12-Slot Roster</h2><div class="card-sub">Draft 8–10 Pokémon (max 100 pts). Extra slots hold stolen Pokémon.</div></div><span class="badge b-blue mono">${m.pointsSpent} / 100 PTS</span></div><div class="roster-grid">${Array.from({length:ROSTER_SLOTS},(_,i)=>m.roster[i]?`<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span><div style="margin-top:8px;">${renderTypes(m.roster[i].types)}</div></div>`:`<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`).join("")}</div></div>`;
+  el.innerHTML = `<div class="card"><div class="card-header"><div><h2>My 12-Slot Roster</h2><div class="card-sub">Draft 8–10 Pokémon (max 100 pts). Extra slots hold stolen Pokémon.</div></div><span class="badge b-blue mono">${m.pointsSpent} / 100 PTS</span></div><div class="roster-grid">${Array.from({length:ROSTER_SLOTS},(_,i)=>m.roster[i]?`<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span><div style="margin-top:8px;">${renderTypes(m.roster[i].types)}</div></div>`:`<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`).join("")}</div></div>
+  <div class="card" style="margin-top:18px;">
+    <div class="card-header">
+      <div>
+        <h2>Account Password Reset</h2>
+        <div class="card-sub">Change your password anytime. Your new password works immediately for signing in, picks, drops, claims, and trades.</div>
+      </div>
+    </div>
+    <div class="grid-2" style="margin-bottom:12px;">
+      <div class="form-group" style="margin:0;"><label>New Password (min 6)</label><input id="myNewPass" type="password" placeholder="Enter new password" /></div>
+      <div class="form-group" style="margin:0;"><label>Confirm New Password</label><input id="myNewPassConfirm" type="password" placeholder="Re-enter new password" /></div>
+    </div>
+    <button class="btn btn-primary btn-sm" onclick="resetMyPassword()">Update My Password</button>
+  </div>`;
 }
 
 export function viewPlayerMatchup(el, currentUser) {

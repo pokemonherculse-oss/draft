@@ -22,8 +22,8 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=45";
-import { POKEMON_POOL } from "./pokemon.js?v=45";
+} from "./config.js?v=49";
+import { POKEMON_POOL } from "./pokemon.js?v=49";
 
 export function defaultState() {
   return {
@@ -199,7 +199,9 @@ export function initFirebase(onSync, onAuthRestore) {
           // Skip stale snapshot right after a local write
           if (Date.now() - lastLocalSaveTs < 400 && snap.metadata.fromCache) return;
           state = incoming;
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          setTimeout(() => {
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+          }, 0);
         } else {
           if (auth.currentUser && auth.currentUser.uid === ADMIN_UID) {
             setDoc(leagueDocRef, state).catch(e => console.warn("Initial doc write failed:", e));
@@ -666,10 +668,11 @@ export function runLeagueTransaction(mutatorFn, onError) {
 
 export async function verifyPlayerPassword(userObj, password) {
   if (!userObj) return { ok: false, error: "Player session not found." };
-  if (!password || String(password).length === 0) return { ok: false, error: "Please enter your password." };
-  // Admin-created or Admin-reset accounts store an explicit override password
+  const cleanPw = String(password || "").trim();
+  if (!cleanPw) return { ok: false, error: "Please enter your password." };
+  // Admin-created or player/admin-reset accounts store an explicit override password
   if (userObj.password) {
-    return password === userObj.password
+    return cleanPw === String(userObj.password).trim()
       ? { ok: true }
       : { ok: false, error: "Incorrect password." };
   }
@@ -677,11 +680,11 @@ export async function verifyPlayerPassword(userObj, password) {
   try {
     const email = usernameToPlayerEmail(userObj.username);
     if (auth.currentUser && !auth.currentUser.isAnonymous && auth.currentUser.email === email) {
-      const cred = EmailAuthProvider.credential(email, password);
+      const cred = EmailAuthProvider.credential(email, cleanPw);
       await reauthenticateWithCredential(auth.currentUser, cred);
       return { ok: true };
     }
-    const res = await signInWithEmailAndPassword(auth, email, password);
+    const res = await signInWithEmailAndPassword(auth, email, cleanPw);
     if (userObj.authUid && res.user.uid !== userObj.authUid) {
       return { ok: false, error: "Account mismatch. Please sign out and sign in again." };
     }
