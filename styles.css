@@ -777,3 +777,291 @@ body.player-mode .card {
 .avatar-grid { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 12px; }
 .avatar-tile img { width: 78px; height: 78px; }
 .avatar-tile img.avatar-poke-preview { image-rendering: auto; object-fit: contain; }
+
+/* =========================================================
+   v59 — AAA 3D GAME PLAYER UI + SPACIOUS GROUPS + MOBILE/PC RESPONSIVE
+   ========================================================= */
+
+/* 1. 3D Perspective Cyber-Stadium Floor (Visible in Player Mode) */
+.arena-3d-stage {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  perspective: 620px;
+}
+body.player-mode .arena-3d-stage { display: block; }
+
+@keyframes gridScroll3D {
+  0% { background-position: 0 0, 0 0; }
+  100% { background-position: 0 64px, 0 64px; }
+}
+
+.arena-grid-3d {
+  position: absolute;
+  left: -30%;
+  right: -30%;
+  bottom: -22%;
+  height: 58vh;
+  transform-origin: center bottom;
+  transform: rotateX(72deg);
+  background-image:
+    linear-gradient(rgba(56, 189, 248, 0.22) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(168, 85, 247, 0.18) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: linear-gradient(to top, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.35) 55%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to top, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.35) 55%, transparent 100%);
+  animation: gridScroll3D 4.5s linear infinite;
+}
+.arena-horizon-glow {
+  position: absolute;
+  left: 50%;
+  bottom: 24vh;
+  width: 110vw;
+  height: 220px;
+  transform: translateX(-50%);
+  background: radial-gradient(ellipse at center, rgba(56, 189, 248, 0.22) 0%, rgba(168, 85, 247, 0.12) 45%, transparent 72%);
+  filter: blur(26px);
+}
+
+/* 2. True 3D Tilt & Specular Holographic Glare on Cards */
+.roster-slot:not(.empty),
+.player-hero,
+.vs-arena,
+.showcase-mon-chip {
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+.roster-slot:not(.empty).is-tilting,
+.player-hero.is-tilting,
+.vs-arena.is-tilting,
+.showcase-mon-chip.is-tilting {
+  transform: perspective(1050px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-5px) scale(1.015);
+  transition: transform 0.08s ease-out, box-shadow 0.2s, border-color 0.2s;
+}
+.roster-slot:not(.empty)::after,
+.player-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(circle 220px at var(--mx, 50%) var(--my, 35%), rgba(255, 255, 255, 0.16), rgba(56, 189, 248, 0.08) 40%, transparent 72%);
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  pointer-events: none;
+  transform: none;
+}
+.roster-slot:not(.empty):hover::after,
+.player-hero:hover::after { opacity: 1; }
+
+/* True Z-depth layers inside 3D Roster Cards */
+.roster-slot .slot-idx { transform: translateZ(14px); }
+.roster-slot .holo-pedestal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  margin: 4px 0 8px;
+  transform: translateZ(38px);
+}
+.roster-slot .pedestal-ring {
+  width: 82px;
+  height: 18px;
+  margin-top: -10px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(56, 189, 248, 0.45) 0%, rgba(168, 85, 247, 0.2) 55%, transparent 76%);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.4);
+  transform: rotateX(68deg);
+}
+.roster-slot.tier-mythic .pedestal-ring {
+  background: radial-gradient(ellipse at center, rgba(251, 191, 36, 0.55) 0%, rgba(245, 158, 11, 0.22) 55%, transparent 76%);
+  border-color: rgba(251, 191, 36, 0.65);
+  box-shadow: 0 0 22px rgba(245, 158, 11, 0.5);
+}
+.roster-slot.tier-elite .pedestal-ring {
+  background: radial-gradient(ellipse at center, rgba(192, 132, 252, 0.52) 0%, rgba(168, 85, 247, 0.22) 55%, transparent 76%);
+  border-color: rgba(192, 132, 252, 0.6);
+  box-shadow: 0 0 20px rgba(168, 85, 247, 0.48);
+}
+.roster-slot .slot-name { transform: translateZ(26px); text-shadow: 0 4px 12px rgba(0, 0, 0, 0.7); }
+.roster-slot .badge { transform: translateZ(20px); }
+
+/* 3. Tactile 3D Game Buttons in Player Mode */
+body.player-mode .btn-primary,
+body.player-mode .btn:not(.btn-secondary):not(.btn-danger):not(.btn-success):not(.btn-warning):not(.btn-purple) {
+  box-shadow: 0 4px 0 #0369a1, 0 8px 20px rgba(56, 189, 248, 0.28);
+}
+body.player-mode .btn-success {
+  box-shadow: 0 4px 0 #047857, 0 8px 20px rgba(16, 185, 129, 0.28);
+}
+body.player-mode .btn-purple {
+  box-shadow: 0 4px 0 #6d28d9, 0 8px 20px rgba(139, 92, 246, 0.3);
+}
+body.player-mode .btn-warning {
+  box-shadow: 0 4px 0 #b45309, 0 8px 20px rgba(245, 158, 11, 0.28);
+}
+body.player-mode .btn-danger {
+  box-shadow: 0 4px 0 #9f1239, 0 8px 20px rgba(244, 63, 94, 0.28);
+}
+body.player-mode .btn:active:not(:disabled) {
+  transform: translateY(3px) scale(0.98);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.45);
+}
+
+/* 4. 3D Battle Stadium Enhancements (VS Arena + Ace Badge + Bo3 Orbs) */
+.vs-arena {
+  padding: 22px 24px;
+  border-radius: 20px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.vs-floor-3d {
+  position: absolute;
+  inset: 42% -10% -20% -10%;
+  background-image:
+    linear-gradient(rgba(56, 189, 248, 0.16) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(244, 63, 94, 0.14) 1px, transparent 1px);
+  background-size: 36px 36px;
+  transform: perspective(360px) rotateX(68deg);
+  pointer-events: none;
+  opacity: 0.7;
+}
+.vs-side, .vs-center { position: relative; z-index: 2; }
+.vs-avatar-stack { position: relative; display: inline-flex; align-items: center; }
+.vs-ace-badge {
+  position: absolute;
+  bottom: -8px;
+  right: -12px;
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(15, 23, 42, 0.96), rgba(30, 41, 72, 0.9));
+  border: 2px solid var(--cyan);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.6), 0 0 14px rgba(56, 189, 248, 0.4);
+}
+.vs-ace-badge.vs-ace-right { right: auto; left: -12px; border-color: var(--rose); box-shadow: 0 6px 16px rgba(0, 0, 0, 0.6), 0 0 14px rgba(244, 63, 94, 0.4); }
+.vs-ace-badge .sprite-sm { width: 42px; height: 42px; }
+
+.bo3-orbs { display: flex; gap: 8px; margin: 4px 0; }
+.bo3-orb {
+  width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 0.68rem; font-weight: 800; font-family: 'JetBrains Mono', monospace;
+  border: 1.5px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.85); color: var(--text-dim);
+}
+.bo3-orb.orb-win { background: rgba(16, 185, 129, 0.24); border-color: #34d399; color: #6ee7b7; box-shadow: 0 0 14px rgba(16, 185, 129, 0.55); }
+.bo3-orb.orb-loss { background: rgba(244, 63, 94, 0.24); border-color: #fb7185; color: #fda4af; box-shadow: 0 0 14px rgba(244, 63, 94, 0.45); }
+
+/* 5. Spacious, Un-Stuffed Battle Groups & Responsive Grids */
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+  gap: 22px;
+}
+.grid-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 16px;
+  margin-bottom: 22px;
+}
+.lb-switcher-card { padding: 16px 20px; margin-bottom: 20px; }
+.lb-switcher-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.lb-switcher-btns { display: flex; gap: 10px; flex-wrap: wrap; }
+.lb-group-filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+.groups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 510px), 1fr));
+  gap: 24px;
+  align-items: start;
+}
+.groups-grid.groups-grid-single {
+  grid-template-columns: minmax(0, 820px);
+}
+.group-card-3d {
+  margin-bottom: 0;
+  padding: 22px 22px;
+  overflow: hidden;
+  border-top: 3px solid var(--cyan);
+}
+.group-card-3d.group-pool-b { border-top-color: var(--violet); }
+.group-table th, .group-table td { padding: 12px 14px; }
+.group-table td { white-space: nowrap; }
+
+/* 6. Full Mobile & PC Responsive Polish */
+@media (max-width: 1024px) {
+  .layout { padding: 0 18px 70px; margin: 18px auto; }
+  .player-hero { padding: 20px; }
+  .player-hero-showcase { align-items: flex-start; width: 100%; }
+  .showcase-mons { justify-content: flex-start; }
+}
+
+@media (max-width: 768px) {
+  .topbar { padding: 12px 14px; gap: 10px; }
+  .brand-title { font-size: 0.98rem; }
+  .brand-sub { font-size: 0.62rem; }
+  .user-chip { padding: 4px 10px 4px 5px; gap: 7px; font-size: 0.8rem; }
+  .trainer-sm { width: 38px; height: 38px; }
+  .trainer-xl { width: 84px; height: 84px; }
+
+  .layout { padding: 0 12px 64px; margin: 14px auto; }
+  .nav-tabs {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 6px;
+    gap: 6px;
+    margin-bottom: 16px;
+  }
+  .nav-tabs::-webkit-scrollbar { display: none; }
+  .nav-tab { white-space: nowrap; flex-shrink: 0; padding: 9px 14px; font-size: 0.82rem; }
+
+  .card { padding: 16px 14px; margin-bottom: 16px; border-radius: 14px; }
+  .card h2 { font-size: 1.06rem; }
+  .kpi { padding: 14px 16px; }
+  .kpi .kpi-val { font-size: 1.55rem; }
+
+  .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .groups-grid { grid-template-columns: 1fr; gap: 16px; }
+  .group-card-3d { padding: 16px 12px; }
+  .group-table th, .group-table td { padding: 9px 8px; font-size: 0.8rem; }
+
+  .player-hero { padding: 18px 16px; gap: 16px; border-radius: 16px; }
+  .player-hero-left { gap: 14px; }
+  .hero-name { font-size: 1.45rem; }
+  .showcase-mon-chip { min-width: 78px; padding: 6px 8px; }
+  .showcase-mon-chip .sprite-lg { width: 58px !important; height: 58px !important; }
+
+  .roster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .roster-slot { padding: 12px 10px; }
+  .roster-slot .sprite-lg, .sprite-lg, .sprite-ani { width: 84px !important; height: 84px !important; }
+
+  .vs-arena { grid-template-columns: 1fr; padding: 16px 14px; gap: 12px; }
+  .vs-side, .vs-side-right { justify-content: center; }
+  .timer-clock { font-size: 1.65rem; }
+  .modal { padding: 18px 14px; }
+  .avatar-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .avatar-tile img { width: 62px; height: 62px; }
+}
+
+@media (max-width: 440px) {
+  .grid-4 { grid-template-columns: 1fr 1fr; }
+  .roster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .lb-switcher-btns { width: 100%; }
+  .lb-switcher-btns .btn { flex: 1; font-size: 0.78rem; padding: 9px 10px; }
+}

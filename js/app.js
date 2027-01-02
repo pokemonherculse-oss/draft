@@ -12,24 +12,24 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=58";
-import { POKEMON_POOL, POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug, TRAINER_AVATARS, getTrainerAvatarId, resolveAvatarInfo, trainerAvatarImg, monTierClass, getPokemonSpriteUrls } from "./pokemon.js?v=58";
+} from "./config.js?v=59";
+import { POKEMON_POOL, POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug, TRAINER_AVATARS, getTrainerAvatarId, resolveAvatarInfo, trainerAvatarImg, monTierClass, getPokemonSpriteUrls } from "./pokemon.js?v=59";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getSpectators, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings, getStealableRosterInfo, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, mutatePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
-} from "./state.js?v=58";
+} from "./state.js?v=59";
 import {
-  viewAdmin, viewDraftBoards, viewLeaderboards, setLeaderboardSection, viewWeeks, setMatchesGroupFilter, setMatchesWeekFilter,
+  viewAdmin, viewDraftBoards, viewLeaderboards, setLeaderboardSection, setLeaderboardGroupFilter, viewWeeks, setMatchesGroupFilter, setMatchesWeekFilter,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch, viewTrades, setFreeAgentFilter, onFreeAgentSearch, renderFreeAgentRows,
   setAdminTradeStatusFilter, setAdminTradePoolFilter, onAdminTradeSearch,
   toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
   setAdminTradeHistFilter, onAdminTradeHistSearch,
   getAdminTradeShownCompletedIds, getAdminTradeSelectedIds, clearAdminTradeSelection
-} from "./ui.js?v=58";
+} from "./ui.js?v=59";
 
 let currentUser = null;
 let currentTab = "";
@@ -1173,7 +1173,7 @@ function openRosterModal(pid) {
   document.getElementById("modalTitle").innerHTML = `<span style="display:inline-flex;align-items:center;gap:10px;">${trainerAvatarImg(u, "trainer-md")}<span>${u.username}'s Roster <span style="font-size:0.85rem;color:var(--text-dim);">(${m.roster.length}/${ROSTER_SLOTS} • ${m.pointsSpent}/100 pts)</span></span></span>`;
   document.getElementById("modalBody").innerHTML = `<div class="roster-grid">${Array.from({ length: ROSTER_SLOTS }, (_, i) =>
     m.roster[i]
-      ? `<div class="roster-slot ${monTierClass(m.roster[i].points)}"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span><div style="margin-top:6px;">${renderTypes(m.roster[i].types)}</div></div>`
+      ? `<div class="roster-slot ${monTierClass(m.roster[i].points)}"><div class="slot-idx">Slot ${i+1}</div><div class="holo-pedestal">${spriteImg(m.roster[i].name,"sprite-lg")}<span class="pedestal-ring"></span></div><div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span><div style="margin-top:6px;">${renderTypes(m.roster[i].types)}</div></div>`
       : `<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`
   ).join("")}</div>`;
   document.getElementById("rosterModal").classList.remove("hidden");
@@ -1418,7 +1418,7 @@ async function doSteal(mid, oppId) {
 Object.assign(window, {
   setAuthMode, handleRegister, handleLogin, logout, switchTab,
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
-  rollBattleGroups, generateSeason, startBattleWeek, adminCreateWeek, adminStartWeek, setMatchWinner, reportMyMatch, reportBo3Game, protectHighestMon, setLeaderboardSection, setMatchesGroupFilter, setMatchesWeekFilter,
+  rollBattleGroups, generateSeason, startBattleWeek, adminCreateWeek, adminStartWeek, setMatchWinner, reportMyMatch, reportBo3Game, protectHighestMon, setLeaderboardSection, setLeaderboardGroupFilter, setMatchesGroupFilter, setMatchesWeekFilter,
   generatePlayoffs, adminStartPlayoffStage, setPlayoffWinner, reportPlayoffBo3Game, doPlayoffSeed1Steal, doPlayoffMatchSteal, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminSetUserRole, adminConvertUnassignedToSpectators, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
   openRosterModal, closeModal, openAvatarPickerModal, closeAvatarModal, selectMyAvatar, setAvatarPickerTab, filterAvatarPicker, toggleAvatarShiny, applyCustomAvatar, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, resetMyPassword,
   sendCustomDiscordPing, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue, togglePauseDraft
@@ -4193,3 +4193,41 @@ Object.assign(window, {
   adminRevokeAllTradeAccess, adminToggleTradesAutoAllow, adminResetPlayerTrades,
   claimMissedPickFromQueue, adminAutoPickMissedFromQueue, adminClearSkippedPlayer, adminReopenPoolForCatchUp
 });
+
+// Interactive 3D Tilt & Holographic Glare Engine (Desktop hover, zero mobile lag)
+(function _init3DTiltEngine() {
+  if (typeof window === "undefined" || !window.matchMedia || !window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+  let activeCard = null;
+  document.addEventListener("pointermove", (e) => {
+    const card = e.target && e.target.closest ? e.target.closest(".roster-slot:not(.empty), .player-hero, .vs-arena, .showcase-mon-chip") : null;
+    if (activeCard && activeCard !== card) {
+      activeCard.style.removeProperty("--rx");
+      activeCard.style.removeProperty("--ry");
+      activeCard.classList.remove("is-tilting");
+      activeCard = null;
+    }
+    if (!card) return;
+    activeCard = card;
+    const rect = card.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const px = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const py = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    const maxDeg = card.classList.contains("roster-slot") ? 11 : (card.classList.contains("showcase-mon-chip") ? 12 : 4.5);
+    const rx = ((0.5 - py) * maxDeg * 2).toFixed(2) + "deg";
+    const ry = ((px - 0.5) * maxDeg * 2).toFixed(2) + "deg";
+    card.style.setProperty("--rx", rx);
+    card.style.setProperty("--ry", ry);
+    card.style.setProperty("--mx", (px * 100).toFixed(1) + "%");
+    card.style.setProperty("--my", (py * 100).toFixed(1) + "%");
+    card.classList.add("is-tilting");
+  }, { passive: true });
+
+  document.addEventListener("pointerleave", () => {
+    if (activeCard) {
+      activeCard.style.removeProperty("--rx");
+      activeCard.style.removeProperty("--ry");
+      activeCard.classList.remove("is-tilting");
+      activeCard = null;
+    }
+  });
+})();
