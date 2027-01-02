@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=55";
-import { POKEMON_POOL, renderTypes, spriteImg, trainerAvatarImg } from "./pokemon.js?v=55";
-import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getStealableRosterInfo, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=55";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=56";
+import { POKEMON_POOL, renderTypes, spriteImg, trainerAvatarImg } from "./pokemon.js?v=56";
+import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getStealableRosterInfo, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=56";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -228,7 +228,7 @@ export function viewAdmin(el) {
         <thead><tr><th>#</th><th>Player</th><th>Draft Pool</th><th>Order</th><th>Battle Group</th><th>Mons</th><th>Budget</th><th>Record</th><th>Action</th></tr></thead>
         <tbody>${ps.map((p,i) => {
           const m = getMeta(p.id);
-          return `<tr><td style="color:var(--text-dim);">${i+1}</td><td><strong>${p.username}</strong>${p.discordUid?`<div style="font-size:0.72rem;color:var(--text-dim);">UID: ${p.discordUid}</div>`:(p.discordUsername?`<div style="font-size:0.72rem;color:var(--text-dim);">@${p.discordUsername}</div>`:``)}</td><td>${m.draftGroupId?state.draftGroups.find(x=>x.id===m.draftGroupId).name:'-'}</td><td>${m.orderNo?'#'+m.orderNo:'-'}</td><td><span class="badge b-blue">${m.battleGroupId?state.battleGroups.find(x=>x.id===m.battleGroupId).name:'-'}</span></td><td>${m.roster.length}/12</td><td class="mono">${m.pointsSpent}/100</td><td class="mono">${m.wins}W–${m.losses}L</td><td><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${p.id}')">View Mons</button>${!m.draftGroupId?`<button class="btn btn-success btn-sm" onclick="adminAddSingleToDraft('${p.id}')">+ Draft</button>`:`<button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${p.id}')">- Draft</button>`}<button class="btn btn-sm" onclick="adminPingUser('${p.id}')">Ping</button><button class="btn btn-secondary btn-sm" onclick="adminSetDiscord('${p.id}')">Discord ID</button><button class="btn btn-warning btn-sm" onclick="adminRenameUser('${p.id}')">Rename</button><button class="btn btn-purple btn-sm" onclick="adminChangePassword('${p.id}')">Password</button><button class="btn btn-danger btn-sm" onclick="adminRemoveUser('${p.id}')">Remove</button></div></td></tr>`;
+          return `<tr><td style="color:var(--text-dim);">${i+1}</td><td><strong>${p.username}</strong>${p.discordUid?`<div style="font-size:0.72rem;color:var(--text-dim);">UID: ${p.discordUid}</div>`:(p.discordUsername?`<div style="font-size:0.72rem;color:var(--text-dim);">@${p.discordUsername}</div>`:``)}</td><td>${m.draftGroupId?state.draftGroups.find(x=>x.id===m.draftGroupId).name:'-'}</td><td>${m.orderNo?'#'+m.orderNo:'-'}</td><td><span class="badge b-blue">${m.battleGroupId?state.battleGroups.find(x=>x.id===m.battleGroupId).name:'-'}</span></td><td>${m.roster.length}/${ROSTER_SLOTS}</td><td class="mono">${m.pointsSpent}/100</td><td class="mono">${m.wins}W–${m.losses}L</td><td><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${p.id}')">View Mons</button>${!m.draftGroupId?`<button class="btn btn-success btn-sm" onclick="adminAddSingleToDraft('${p.id}')">+ Draft</button>`:`<button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${p.id}')">- Draft</button>`}<button class="btn btn-sm" onclick="adminPingUser('${p.id}')">Ping</button><button class="btn btn-secondary btn-sm" onclick="adminSetDiscord('${p.id}')">Discord ID</button><button class="btn btn-warning btn-sm" onclick="adminRenameUser('${p.id}')">Rename</button><button class="btn btn-purple btn-sm" onclick="adminChangePassword('${p.id}')">Password</button><button class="btn btn-danger btn-sm" onclick="adminRemoveUser('${p.id}')">Remove</button></div></td></tr>`;
         }).join("") || `<tr><td colspan="9" style="text-align:center;color:var(--text-dim);padding:24px;">No players registered yet.</td></tr>`}</tbody>
       </table></div>
     </div>`;
@@ -333,7 +333,7 @@ export function viewLeaderboards(el, currentUser) {
       <div class="card-header">
         <div>
           <h2>Global Leaderboard (All ${global.length} Players)</h2>
-          <div class="card-sub">${anyPlayedGlobal ? "Click any player to inspect their 12-slot roster." : "Rankings will activate once matches are completed. Click any player to inspect their roster."}</div>
+          <div class="card-sub">${anyPlayedGlobal ? "Click any player to inspect their 15-slot roster." : "Rankings will activate once matches are completed. Click any player to inspect their roster."}</div>
         </div>
         <span class="badge b-blue">${global.length} Players</span>
       </div>
@@ -349,7 +349,7 @@ export function viewLeaderboards(el, currentUser) {
             <td><span class="badge b-purple">${bg}</span></td>
             <td class="mono">${m.wins || 0}</td>
             <td class="mono">${m.losses || 0}</td>
-            <td>${m.roster.length}/12</td>
+            <td>${m.roster.length}/${ROSTER_SLOTS}</td>
             <td class="mono">${m.pointsSpent}/100</td>
           </tr>`;
         }).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--text-dim);padding:20px;">No players registered yet.</td></tr>`}</tbody>
@@ -672,7 +672,7 @@ export function viewPlayerDraft(el, currentUser) {
 
 export function viewPlayerRoster(el, currentUser) {
   const m = getMeta(currentUser.id);
-  el.innerHTML = `<div class="card"><div class="card-header"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">${trainerAvatarImg(getUser(currentUser.id) || currentUser, "trainer-lg")}<div><h2>${currentUser.username}'s 12-Slot Roster</h2><div class="card-sub">Draft 8–10 Pokémon (max 100 pts). Extra slots hold stolen Pokémon.</div></div></div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><button class="btn btn-purple btn-sm" onclick="openAvatarPickerModal()">🎭 Change Trainer Sprite</button><span class="badge b-blue mono">${m.pointsSpent} / 100 PTS</span></div></div><div class="roster-grid">${Array.from({length:ROSTER_SLOTS},(_,i)=>m.roster[i]?`<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span>${m.roster[i].borrowedFrom ? `<span class="badge b-purple" style="margin-top:4px;font-size:0.65rem;">Borrowed • Ret W${m.roster[i].returnWeek}</span>` : (m.roster[i].permanentStealFrom ? `<span class="badge b-amber" style="margin-top:4px;font-size:0.65rem;">Perm Steal</span>` : "")}<div style="margin-top:8px;">${renderTypes(m.roster[i].types)}</div></div>`:`<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`).join("")}</div></div>
+  el.innerHTML = `<div class="card"><div class="card-header"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">${trainerAvatarImg(getUser(currentUser.id) || currentUser, "trainer-lg")}<div><h2>${currentUser.username}'s 15-Slot Roster</h2><div class="card-sub">Draft 8–10 Pokémon (max 100 pts). Extra slots hold stolen Pokémon.</div></div></div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><button class="btn btn-purple btn-sm" onclick="openAvatarPickerModal()">🎭 Change Trainer Sprite</button><span class="badge b-blue mono">${m.pointsSpent} / 100 PTS</span></div></div><div class="roster-grid">${Array.from({length:ROSTER_SLOTS},(_,i)=>m.roster[i]?`<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span>${m.roster[i].borrowedFrom ? `<span class="badge b-purple" style="margin-top:4px;font-size:0.65rem;">Borrowed • Ret W${m.roster[i].returnWeek}</span>` : (m.roster[i].permanentStealFrom ? `<span class="badge b-amber" style="margin-top:4px;font-size:0.65rem;">Perm Steal</span>` : "")}<div style="margin-top:8px;">${renderTypes(m.roster[i].types)}</div></div>`:`<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`).join("")}</div></div>
   <div class="card" style="margin-top:18px;">
     <div class="card-header">
       <div>
@@ -1058,7 +1058,7 @@ export function renderPlayersPicksCards() {
           <span class="badge ${poolClass}">${poolLabel}</span>
         </div>
         <div class="picks-col-meta mono">
-          <span>${roster.length}/12 mons</span>
+          <span>${roster.length}/${ROSTER_SLOTS} mons</span>
           <span>${m.pointsSpent || 0}/100 pts</span>
         </div>
         <div class="picks-mon-list">

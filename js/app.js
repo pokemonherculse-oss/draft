@@ -12,24 +12,24 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=55";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug, TRAINER_AVATARS, getTrainerAvatarId, trainerAvatarImg } from "./pokemon.js?v=55";
+} from "./config.js?v=56";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug, TRAINER_AVATARS, getTrainerAvatarId, trainerAvatarImg } from "./pokemon.js?v=56";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getSpectators, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings, getStealableRosterInfo, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, mutatePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
-} from "./state.js?v=55";
+} from "./state.js?v=56";
 import {
-  viewAdmin, viewDraftBoards, viewLeaderboards, setLeaderboardSection, viewWeeks, setLeaderboardSection, setMatchesGroupFilter, setMatchesWeekFilter,
+  viewAdmin, viewDraftBoards, viewLeaderboards, setLeaderboardSection, viewWeeks, setMatchesGroupFilter, setMatchesWeekFilter,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch, viewTrades, setFreeAgentFilter, onFreeAgentSearch, renderFreeAgentRows,
   setAdminTradeStatusFilter, setAdminTradePoolFilter, onAdminTradeSearch,
   toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
   setAdminTradeHistFilter, onAdminTradeHistSearch,
   getAdminTradeShownCompletedIds, getAdminTradeSelectedIds, clearAdminTradeSelection
-} from "./ui.js?v=55";
+} from "./ui.js?v=56";
 
 let currentUser = null;
 let currentTab = "";
@@ -242,7 +242,7 @@ function renderTabs() {
         ]
       : [
           { id: "player_draft", label: "My Draft Pool" },
-          { id: "my_roster", label: "My 12 Slots" },
+          { id: "my_roster", label: "My 15 Slots" },
           { id: "players_picks", label: "Players Picks" },
           { id: "leaderboard", label: "Leaderboards & Groups" },
           { id: "my_matchup", label: "My Matchup (Bo3)" },
@@ -1071,7 +1071,7 @@ async function selectMyAvatar(avatarId) {
 
 function openRosterModal(pid) {
   const u = getUser(pid), m = getMeta(pid);
-  document.getElementById("modalTitle").innerHTML = `<span style="display:inline-flex;align-items:center;gap:10px;">${trainerAvatarImg(u, "trainer-md")}<span>${u.username}'s Roster <span style="font-size:0.85rem;color:var(--text-dim);">(${m.roster.length}/12 • ${m.pointsSpent}/100 pts)</span></span></span>`;
+  document.getElementById("modalTitle").innerHTML = `<span style="display:inline-flex;align-items:center;gap:10px;">${trainerAvatarImg(u, "trainer-md")}<span>${u.username}'s Roster <span style="font-size:0.85rem;color:var(--text-dim);">(${m.roster.length}/${ROSTER_SLOTS} • ${m.pointsSpent}/100 pts)</span></span></span>`;
   document.getElementById("modalBody").innerHTML = `<div class="roster-grid">${Array.from({ length: ROSTER_SLOTS }, (_, i) =>
     m.roster[i]
       ? `<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span><div style="margin-top:6px;">${renderTypes(m.roster[i].types)}</div></div>`
