@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=51";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=51";
-import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=51";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=53";
+import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=53";
+import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getStealableRosterInfo, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=53";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -179,11 +179,43 @@ export function viewAdmin(el) {
     </div>
 
     <div class="card">
-      <div class="card-header"><div><h2>Phase 2 — Battle Groups (8 × 4) &amp; 7-Week Season</h2><div class="card-sub">Roll 4 battle groups of 8, generate the 7-week round-robin, and launch Top-12 playoffs after Week 7.</div></div></div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        <button class="btn btn-warning" ${full?'':'disabled'} onclick="rollBattleGroups()">1. Roll 4 Battle Groups (8/8/8/8)</button>
-        <button class="btn btn-success" ${state.battleRolled&&state.currentWeek===0?'':'disabled'} onclick="generateSeason()">2. Generate 7-Week Schedule</button>
-        <button class="btn btn-purple" ${state.battleRolled&&!state.playoffs?'':'disabled'} onclick="generatePlayoffs()">3. Launch Playoffs (Top 3 / Group)</button>
+      <div class="card-header">
+        <div>
+          <h2>Phase 2 — 4 Battle Pools, Separate Weeks (1–7) &amp; Playoffs</h2>
+          <div class="card-sub">1) Create 4 Pools (Pool A: 8+8, Pool B: 8+8) • 2) Create Weeks 1–7 separately • 3) Start Weeks 1–7 separately (auto-delivers previous week's steals &amp; returns expired borrows) • 4) Create Playoffs, QF, Semis &amp; Grand Final.</div>
+        </div>
+        <span class="badge ${state.seasonStarted ? "b-green" : (state.matchups.length ? "b-amber" : "b-blue")}">${state.seasonStarted ? `WEEK ${state.currentWeek} / 7 LIVE` : (state.battleRolled ? "POOLS READY" : "NOT STARTED")}</span>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+        <button class="btn btn-warning" ${full ? '' : 'disabled'} onclick="rollBattleGroups()">1. Create 4 Battle Pools (Pool A: 8+8 • Pool B: 8+8)</button>
+      </div>
+      <div style="padding:12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(56,189,248,0.22);margin-bottom:12px;">
+        <div style="font-size:0.78rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--cyan);margin-bottom:8px;">2. Create Weeks 1 – 7 (Separate)</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${Array.from({ length: TOTAL_WEEKS }, (_, i) => i + 1).map(w => {
+            const created = (Array.isArray(state.createdWeeks) && state.createdWeeks.includes(w)) || state.matchups.some(m => m.week === w);
+            return `<button class="btn btn-sm ${created ? "btn-secondary" : "btn-primary"}" ${(!state.battleRolled || created) ? "disabled" : ""} onclick="adminCreateWeek(${w})">${created ? `✅ W${w} Created` : `Create Week ${w}`}</button>`;
+          }).join("")}
+        </div>
+      </div>
+      <div style="padding:12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(16,185,129,0.25);margin-bottom:12px;">
+        <div style="font-size:0.78rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#6ee7b7;margin-bottom:8px;">3. Start Weeks 1 – 7 (Separate • Auto Delivers &amp; Returns Steals)</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${Array.from({ length: TOTAL_WEEKS }, (_, i) => i + 1).map(w => {
+            const created = (Array.isArray(state.createdWeeks) && state.createdWeeks.includes(w)) || state.matchups.some(m => m.week === w);
+            const started = (Array.isArray(state.startedWeeks) && state.startedWeeks.includes(w)) || (state.seasonStarted && w <= state.currentWeek);
+            return `<button class="btn btn-sm ${started ? "btn-secondary" : "btn-success"}" ${(!created || started) ? "disabled" : ""} onclick="adminStartWeek(${w})">${started ? `▶ W${w} Live` : `Start Week ${w}`}</button>`;
+          }).join("")}
+        </div>
+      </div>
+      <div style="padding:12px;border-radius:10px;background:rgba(88,28,135,0.18);border:1px solid rgba(168,85,247,0.35);">
+        <div style="font-size:0.78rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#d8b4fe;margin-bottom:8px;">4. Playoffs Controls (After Round 7)</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-purple btn-sm" ${state.battleRolled && !state.playoffs ? '' : 'disabled'} onclick="generatePlayoffs()">${state.playoffs ? "✅ Playoffs Created" : "Create Playoffs (#1 Steal + #2 vs #3)"}</button>
+          <button class="btn btn-primary btn-sm" ${state.playoffs && !(state.playoffs.stagesOpen && state.playoffs.stagesOpen.qf) ? '' : 'disabled'} onclick="adminStartPlayoffStage('qf')">${state.playoffs && state.playoffs.stagesOpen && state.playoffs.stagesOpen.qf ? "✅ QF Started" : "Start Quarterfinals (#1 vs W)"}</button>
+          <button class="btn btn-warning btn-sm" ${state.playoffs && !(state.playoffs.stagesOpen && state.playoffs.stagesOpen.sf) ? '' : 'disabled'} onclick="adminStartPlayoffStage('sf')">${state.playoffs && state.playoffs.stagesOpen && state.playoffs.stagesOpen.sf ? "✅ Semis Started" : "Start Semifinals"}</button>
+          <button class="btn btn-success btn-sm" ${state.playoffs && !(state.playoffs.stagesOpen && state.playoffs.stagesOpen.final) ? '' : 'disabled'} onclick="adminStartPlayoffStage('final')">${state.playoffs && state.playoffs.stagesOpen && state.playoffs.stagesOpen.final ? "✅ Final Started" : "Start Grand Final"}</button>
+        </div>
       </div>
     </div>
 
@@ -242,45 +274,219 @@ export function viewLeaderboards(el, currentUser) {
     }).join("")}</tbody></table></div></div>`).join("")}</div>` : `<div class="card"><div class="card-sub">Battle Groups (8×4) have not been rolled yet.</div></div>`}`;
 }
 
-export function viewWeeks(el) {
+
+let _matchesGroupFilter = "mine"; // "mine" | "all" | "1" | "2" | "3" | "4"
+let _matchesWeekFilter = "all";   // "all" | "1".."7"
+
+export function setMatchesGroupFilter(val) {
+  _matchesGroupFilter = val || "all";
+  if (typeof window.renderTabs === "function") window.renderTabs();
+  else {
+    const el = document.getElementById("tabBody");
+    if (el) viewWeeks(el, window._lastWeeksUser);
+  }
+}
+
+export function setMatchesWeekFilter(val) {
+  _matchesWeekFilter = val || "all";
+  const el = document.getElementById("tabBody");
+  if (el) viewWeeks(el, window._lastWeeksUser);
+}
+
+export function viewWeeks(el, currentUser = null) {
+  window._lastWeeksUser = currentUser;
+  const isAdmin = currentUser && currentUser.role === "admin";
+  const myBgId = (currentUser && currentUser.role === "player") ? (getMeta(currentUser.id).battleGroupId || null) : null;
   if (!state.matchups.length) {
-    el.innerHTML = `<div class="card"><div class="card-sub">Generate the 7-week schedule from Admin Console first.</div></div>`;
+    el.innerHTML = `<div class="card"><div class="card-sub">No weekly matchups created yet. Admin can create Weeks 1–7 from the Admin Console.</div></div>`;
     return;
   }
-  el.innerHTML = Array.from({ length: TOTAL_WEEKS }, (_, i) => i + 1).map(w => `
-    <div class="card">
-      <div class="card-header"><h2>Week ${w} of 7</h2><span class="badge b-blue">${state.matchups.filter(m=>m.week===w&&m.winner).length} / 16 Done</span></div>
-      <div class="table-wrap"><table><thead><tr><th>Group</th><th>Player 1</th><th>Player 2</th><th>Result</th><th>Steal</th></tr></thead><tbody>${state.matchups.filter(m=>m.week===w).map(m=>{
-        const bg = state.battleGroups.find(x=>x.id===m.battleGroupId), u1 = getUser(m.p1), u2 = getUser(m.p2);
-        return `<tr><td><span class="badge b-purple">${bg.name}</span></td><td><strong>${u1.username}</strong></td><td><strong>${u2.username}</strong></td><td>${m.winner?`<span class="badge b-green">${getUser(m.winner).username} Won</span>`:`<button class="btn btn-sm" onclick="setMatchWinner('${m.id}','${m.p1}')">${u1.username}</button> <button class="btn btn-sm btn-secondary" onclick="setMatchWinner('${m.id}','${m.p2}')">${u2.username}</button>`}</td><td>${m.stealCompleted?`<span class="mon-pill">${spriteImg(m.stolenMon,"sprite-sm")}${m.stolenMon}</span>`:(m.winner?'<span class="badge b-amber">Pending</span>':'-')}</td></tr>`;
-      }).join("")}</tbody></table></div>
-    </div>`).join("");
+
+  // Default player view strictly to their own pool/group unless they choose another filter
+  let activeGroup = _matchesGroupFilter;
+  if (activeGroup === "mine") activeGroup = myBgId ? String(myBgId) : "all";
+
+  const createdSet = new Set(state.matchups.map(m => m.week));
+  const weeksList = Array.from(createdSet).sort((a, b) => a - b);
+  const shownWeeks = _matchesWeekFilter === "all" ? weeksList : weeksList.filter(w => String(w) === String(_matchesWeekFilter));
+
+  const filterBar = `
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <div>
+          <h2>All Matches (Weeks 1–7 • Best of 3)</h2>
+          <div class="card-sub">${myBgId ? "Defaulting to your Battle Group. Use the filters below to inspect any group or week." : "Filter matches by Battle Group or Week."}</div>
+        </div>
+        <span class="badge b-blue">${state.matchups.filter(m => m.winner).length} / ${state.matchups.length} Completed</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        ${myBgId ? `<button class="btn btn-sm ${activeGroup === String(myBgId) ? "btn-success" : "btn-secondary"}" onclick="setMatchesGroupFilter('${myBgId}')">⭐ My Pool (${state.battleGroups.find(x => x.id === myBgId)?.name || "Group"})</button>` : ""}
+        <button class="btn btn-sm ${activeGroup === "all" ? "btn-purple" : "btn-secondary"}" onclick="setMatchesGroupFilter('all')">All 4 Groups</button>
+        ${state.battleGroups.map(bg => `<button class="btn btn-sm ${activeGroup === String(bg.id) ? "btn-primary" : "btn-secondary"}" onclick="setMatchesGroupFilter('${bg.id}')">${bg.name}</button>`).join("")}
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-sm ${_matchesWeekFilter === "all" ? "btn-success" : "btn-secondary"}" onclick="setMatchesWeekFilter('all')">All Weeks</button>
+        ${weeksList.map(w => `<button class="btn btn-sm ${String(_matchesWeekFilter) === String(w) ? "btn-success" : "btn-secondary"}" onclick="setMatchesWeekFilter('${w}')">Week ${w}</button>`).join("")}
+      </div>
+    </div>`;
+
+  el.innerHTML = filterBar + shownWeeks.map(w => {
+    const isStarted = (Array.isArray(state.startedWeeks) && state.startedWeeks.includes(w)) || (state.seasonStarted && w <= state.currentWeek);
+    const isLive = isStarted && w === state.currentWeek;
+    const wMatches = state.matchups
+      .filter(m => m.week === w)
+      .filter(m => activeGroup === "all" || String(m.battleGroupId) === String(activeGroup));
+    const done = wMatches.filter(m => m.winner).length;
+    return `
+    <div class="card" style="${isLive ? 'border-color:rgba(16,185,129,0.5);' : ''}">
+      <div class="card-header">
+        <div>
+          <h2>Week ${w} of 7 • Best of 3 (Bo3)</h2>
+          <div class="card-sub">${isStarted ? (isLive ? "🟢 LIVE — Players can report Bo3 rounds in My Matchup." : "Open / Completed Week") : "⏳ Scheduled — Waiting for Admin to click Start Week " + w}</div>
+        </div>
+        <span class="badge ${isLive ? "b-green" : (isStarted ? "b-blue" : "b-amber")}">${done} / ${wMatches.length} Done</span>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Group</th><th>Player 1</th><th>Player 2</th><th>Bo3 Rounds</th><th>Result</th><th>Steal / Protect</th></tr></thead>
+        <tbody>${wMatches.map(m => {
+          const bg = state.battleGroups.find(x => x.id === m.battleGroupId);
+          const u1 = getUser(m.p1), u2 = getUser(m.p2);
+          const gs = Array.isArray(m.games) ? m.games : [null, null, null];
+          const roundsHtml = gs.map((gw, idx) => {
+            if (!gw) return `<span class="badge b-blue" style="opacity:0.45;font-size:0.68rem;">R${idx+1}</span>`;
+            const lbl = gw === m.p1 ? (u1 ? u1.username.slice(0, 6) : "P1") : (u2 ? u2.username.slice(0, 6) : "P2");
+            return `<span class="badge b-green" style="font-size:0.68rem;">R${idx+1}: ${lbl}</span>`;
+          }).join(" ");
+          let stealHtml = "-";
+          if (m.stealCompleted && m.stolenMon) {
+            const stTag = m.stealReturned ? "Returned" : (m.stealDelivered ? `Active (Ret W${m.returnWeek})` : `Arrives W${m.deliverWeek}`);
+            stealHtml = `<span class="mon-pill">${spriteImg(m.stolenMon, "sprite-sm")}${m.stolenMon}</span> <span class="badge b-purple" style="font-size:0.68rem;">${stTag}</span>`;
+          } else if (m.winner) {
+            stealHtml = m.needsLoserProtect
+              ? `<span class="badge b-amber">🛡️ Waiting Protect</span>`
+              : `<span class="badge b-blue">Pending Steal</span>`;
+          }
+          return `<tr>
+            <td><span class="badge b-purple">${bg ? bg.name : "-"}</span></td>
+            <td><strong>${u1 ? u1.username : "-"}</strong></td>
+            <td><strong>${u2 ? u2.username : "-"}</strong></td>
+            <td>${roundsHtml}</td>
+            <td>${m.winner
+              ? `<span class="badge b-green">${getUser(m.winner)?.username || "Winner"} (${m.score || "2-0"})</span>`
+              : (isAdmin
+                ? `<button class="btn btn-sm" onclick="setMatchWinner('${m.id}','${m.p1}','2-0')">${u1.username}</button> <button class="btn btn-sm btn-secondary" onclick="setMatchWinner('${m.id}','${m.p2}','2-0')">${u2.username}</button>`
+                : `<span class="badge b-amber">Pending</span>`)}</td>
+            <td>${stealHtml}</td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table></div>
+    </div>`;
+  }).join("");
 }
 
 function renderMatchBox(m, stage, currentUser) {
-  const isAdmin = currentUser.role === "admin";
+  const isAdmin = currentUser && currentUser.role === "admin";
+  const stageOpen = !state.playoffs?.stagesOpen || !!state.playoffs.stagesOpen[stage];
   const u1Obj = m.p1 ? getUser(m.p1) : null;
   const u2Obj = m.p2 ? getUser(m.p2) : null;
   const u1 = u1Obj ? u1Obj.username : "TBD";
   const u2 = u2Obj ? u2Obj.username : (stage === "qf" ? "Play-In Winner" : "TBD");
-  const ok = isAdmin && m.p1 && m.p2 && !m.winner;
-  return `<div class="match-card ${stage==='final'?'champ':''}"><div class="match-label">${m.label}</div><div class="match-team ${m.winner===m.p1&&m.p1?'win':!m.p1?'tbd':''}"><span>${u1}</span><div style="display:flex;gap:4px;">${ok?`<button class="btn btn-sm btn-success" onclick="setPlayoffWinner('${stage}','${m.id}','${m.p1}')">Win</button>`:""}${isAdmin&&m.p1?`<button class="btn btn-sm btn-danger" title="Remove from ${stage}" onclick="adminRemoveFromPlayoff('${stage}','${m.id}','${m.p1}')">×</button>`:""}</div></div><div class="match-team ${m.winner===m.p2&&m.p2?'win':!m.p2?'tbd':''}"><span>${u2}</span><div style="display:flex;gap:4px;">${ok?`<button class="btn btn-sm btn-success" onclick="setPlayoffWinner('${stage}','${m.id}','${m.p2}')">Win</button>`:""}${isAdmin&&m.p2?`<button class="btn btn-sm btn-danger" title="Remove from ${stage}" onclick="adminRemoveFromPlayoff('${stage}','${m.id}','${m.p2}')">×</button>`:""}</div></div></div>`;
+  const ok = isAdmin && stageOpen && m.p1 && m.p2 && !m.winner;
+  const stealBadge = stage !== "final" && m.winner
+    ? (m.stealCompleted && m.stolenMon
+      ? `<div style="margin-top:6px;font-size:0.72rem;color:#c4b5fd;">🗡️ Perm Stole: <strong>${m.stolenMon}</strong></div>`
+      : `<div style="margin-top:6px;font-size:0.72rem;color:#fcd34d;">${m.needsLoserProtect ? "🛡️ Waiting Loser Protect" : "⏳ Winner Perm Steal Pending"}</div>`)
+    : "";
+  return `<div class="match-card ${stage==='final'?'champ':''}" style="${!stageOpen ? 'opacity:0.65;' : ''}">
+    <div class="match-label">${m.label} ${m.score ? `• ${m.score}` : (!stageOpen ? "• 🔒 Locked" : "• Bo3")}</div>
+    <div class="match-team ${m.winner===m.p1&&m.p1?'win':!m.p1?'tbd':''}"><span>${u1}</span><div style="display:flex;gap:4px;">${ok?`<button class="btn btn-sm btn-success" onclick="setPlayoffWinner('${stage}','${m.id}','${m.p1}','2-0')">Win</button>`:""}${isAdmin&&m.p1?`<button class="btn btn-sm btn-danger" title="Remove" onclick="adminRemoveFromPlayoff('${stage}','${m.id}','${m.p1}')">×</button>`:""}</div></div>
+    <div class="match-team ${m.winner===m.p2&&m.p2?'win':!m.p2?'tbd':''}"><span>${u2}</span><div style="display:flex;gap:4px;">${ok?`<button class="btn btn-sm btn-success" onclick="setPlayoffWinner('${stage}','${m.id}','${m.p2}','2-0')">Win</button>`:""}${isAdmin&&m.p2?`<button class="btn btn-sm btn-danger" title="Remove" onclick="adminRemoveFromPlayoff('${stage}','${m.id}','${m.p2}')">×</button>`:""}</div></div>
+    ${stealBadge}
+  </div>`;
 }
 
 export function viewPlayoffs(el, currentUser) {
   if (!state.playoffs) {
-    el.innerHTML = `<div class="card"><h2>Top-12 Playoff Bracket</h2><p class="card-sub">After Week 7, #1 seeds wait in Quarterfinals while #2 vs #3 battle in each group. Then 4 → 2 → 1 Champion.</p></div>`;
+    el.innerHTML = `<div class="card">
+      <h2>Top-12 Playoff Mind Map (After Round 7)</h2>
+      <p class="card-sub">After 7 rounds: #1 seeds steal 1 permanent Pokémon from ranks #4–#8, while #2 vs #3 play Bo3 for a permanent steal. Play-In winners face #1 seeds in Quarterfinals (permanent steal), then Semifinals (permanent steal) → Grand Final → Champion.</p>
+    </div>`;
     return;
   }
   const po = state.playoffs;
-  el.innerHTML = `${po.champion?`<div class="card" style="text-align:center;border-color:rgba(245,158,11,0.6);background:linear-gradient(135deg,rgba(245,158,11,0.18),rgba(10,15,28,0.95));"><span class="badge b-amber">League Champion</span><h2 style="font-size:2rem;margin-top:8px;">🏆 ${getUser(po.champion).username}</h2></div>`:""}
-    <div class="card"><div class="card-header"><h2>Top-12 Playoff Bracket</h2><span class="badge b-blue">#1 Seeds Wait in QF</span></div>
-    <div class="bracket-grid">
-      <div class="bracket-col"><div class="bracket-col-title">Play-In (#2 vs #3)</div>${po.playIn.map(m=>renderMatchBox(m,"playIn",currentUser)).join("")}</div>
-      <div class="bracket-col"><div class="bracket-col-title">Quarterfinals (4)</div>${po.qf.map(m=>renderMatchBox(m,"qf",currentUser)).join("")}</div>
-      <div class="bracket-col"><div class="bracket-col-title">Semifinals (2)</div>${po.sf.map(m=>renderMatchBox(m,"sf",currentUser)).join("")}</div>
-      <div class="bracket-col"><div class="bracket-col-title">Grand Final (1)</div>${renderMatchBox(po.final,"final",currentUser)}</div>
-    </div></div>`;
+  const isAdmin = currentUser && currentUser.role === "admin";
+  const stagesOpen = po.stagesOpen || { playIn: true, qf: true, sf: true, final: true };
+  const seed1Steals = Array.isArray(po.seed1Steals) ? po.seed1Steals : [];
+
+  const seed1Cards = seed1Steals.map(s => {
+    const s1User = s.seed1Id ? getUser(s.seed1Id) : null;
+    const canAct = !s.completed && s.seed1Id && (isAdmin || (currentUser && currentUser.id === s.seed1Id));
+    const options = [];
+    if (canAct) {
+      (s.rank4to8Ids || []).forEach(pid => {
+        const pu = getUser(pid);
+        const pm = getMeta(pid);
+        (pm.roster || []).forEach(r => {
+          if (r && r.name) options.push({ pid, uname: pu ? pu.username : "Player", mon: r });
+        });
+      });
+    }
+    return `<div class="mindmap-node ${s.completed ? "done" : "active"}">
+      <div style="font-size:0.72rem;color:var(--cyan);font-weight:700;text-transform:uppercase;">${s.groupName} • #1 Seed</div>
+      <div style="font-size:1rem;font-weight:800;margin:4px 0;">👑 ${s1User ? s1User.username : "TBD"}</div>
+      ${s.completed
+        ? `<div class="badge b-green" style="margin-top:4px;">🗡️ Perm Stole ${s.stolenMon} (from ${s.stolenFromName})</div>`
+        : canAct
+          ? `<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
+              <select id="seed1StealSel_${s.groupId}" style="width:100%;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.3);color:#f8fafc;font-size:0.8rem;">
+                <option value="">— Steal 1 mon from Ranks #4–#8 —</option>
+                ${options.map(o => `<option value="${o.pid}::${o.mon.name}">${o.mon.name} (${o.mon.points}p) — from ${o.uname}</option>`).join("")}
+              </select>
+              ${!isAdmin ? `<input id="seed1StealPass_${s.groupId}" type="password" placeholder="Your password" style="padding:6px 8px;font-size:0.8rem;" />` : ""}
+              <button class="btn btn-success btn-sm" onclick="doPlayoffSeed1Steal(${s.groupId})">🗡️ Claim Permanent Steal</button>
+            </div>`
+          : `<div class="card-sub" style="font-size:0.76rem;">Waiting for #1 seed to steal 1 mon from ranks #4–#8</div>`}
+    </div>`;
+  }).join("");
+
+  el.innerHTML = `
+    ${po.champion ? `<div class="card" style="text-align:center;border-color:rgba(245,158,11,0.65);background:linear-gradient(135deg,rgba(245,158,11,0.2),rgba(10,15,28,0.95));"><span class="badge b-amber">Season 1 League Champion</span><h2 style="font-size:2rem;margin-top:8px;">🏆 ${getUser(po.champion)?.username || "Champion"}</h2></div>` : ""}
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>🧠 Post-Round-7 Playoff Mind Map</h2>
+          <div class="card-sub">Flow: 4 Battle Groups → #1 Seed Steal (from #4–#8) &amp; #2 vs #3 Play-In (Perm Steal) → Quarterfinals (Perm Steal) → Semifinals (Perm Steal) → Grand Final → Champion.</div>
+        </div>
+        <span class="badge b-purple">Permanent Steals Active</span>
+      </div>
+
+      ${seed1Steals.length ? `<div style="margin-bottom:18px;">
+        <div class="bracket-col-title" style="margin-bottom:10px;">👑 #1 Seed Bonus Steal (Pick Any 1 Pokémon from Ranks #4 – #8 • Permanent)</div>
+        <div class="grid-4">${seed1Cards}</div>
+      </div>` : ""}
+
+      <div class="mindmap-wrap">
+        <div class="bracket-grid">
+          <div class="bracket-col">
+            <div class="bracket-col-title">1. Play-In (#2 vs #3 • Perm Steal)</div>
+            ${po.playIn.map(m => renderMatchBox(m, "playIn", currentUser)).join("")}
+          </div>
+          <div class="bracket-col">
+            <div class="bracket-col-title">2. Quarterfinals (#1 vs W • ${stagesOpen.qf ? "LIVE" : "LOCKED"})</div>
+            ${po.qf.map(m => renderMatchBox(m, "qf", currentUser)).join("")}
+          </div>
+          <div class="bracket-col">
+            <div class="bracket-col-title">3. Semifinals (Perm Steal • ${stagesOpen.sf ? "LIVE" : "LOCKED"})</div>
+            ${po.sf.map(m => renderMatchBox(m, "sf", currentUser)).join("")}
+          </div>
+          <div class="bracket-col">
+            <div class="bracket-col-title">4. Grand Final (${stagesOpen.final ? "LIVE" : "LOCKED"})</div>
+            ${renderMatchBox(po.final, "final", currentUser)}
+          </div>
+        </div>
+      </div>
+    </div>`;
 }
 
 export function viewPlayerDraft(el, currentUser) {
@@ -382,7 +588,7 @@ export function viewPlayerDraft(el, currentUser) {
 
 export function viewPlayerRoster(el, currentUser) {
   const m = getMeta(currentUser.id);
-  el.innerHTML = `<div class="card"><div class="card-header"><div><h2>My 12-Slot Roster</h2><div class="card-sub">Draft 8–10 Pokémon (max 100 pts). Extra slots hold stolen Pokémon.</div></div><span class="badge b-blue mono">${m.pointsSpent} / 100 PTS</span></div><div class="roster-grid">${Array.from({length:ROSTER_SLOTS},(_,i)=>m.roster[i]?`<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span><div style="margin-top:8px;">${renderTypes(m.roster[i].types)}</div></div>`:`<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`).join("")}</div></div>
+  el.innerHTML = `<div class="card"><div class="card-header"><div><h2>My 12-Slot Roster</h2><div class="card-sub">Draft 8–10 Pokémon (max 100 pts). Extra slots hold stolen Pokémon.</div></div><span class="badge b-blue mono">${m.pointsSpent} / 100 PTS</span></div><div class="roster-grid">${Array.from({length:ROSTER_SLOTS},(_,i)=>m.roster[i]?`<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span>${m.roster[i].borrowedFrom ? `<span class="badge b-purple" style="margin-top:4px;font-size:0.65rem;">Borrowed • Ret W${m.roster[i].returnWeek}</span>` : (m.roster[i].permanentStealFrom ? `<span class="badge b-amber" style="margin-top:4px;font-size:0.65rem;">Perm Steal</span>` : "")}<div style="margin-top:8px;">${renderTypes(m.roster[i].types)}</div></div>`:`<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`).join("")}</div></div>
   <div class="card" style="margin-top:18px;">
     <div class="card-header">
       <div>
@@ -398,23 +604,152 @@ export function viewPlayerRoster(el, currentUser) {
   </div>`;
 }
 
+function _renderBo3AndStealCard(m, currentUser, isPlayoff = false, stage = null) {
+  const oppId = m.p1 === currentUser.id ? m.p2 : m.p1;
+  const opp = oppId ? getUser(oppId) : null;
+  const oppM = oppId ? getMeta(oppId) : { roster: [] };
+  const myM = getMeta(currentUser.id);
+  const won = m.winner === currentUser.id;
+  const lost = m.winner && m.winner !== currentUser.id;
+  const gs = Array.isArray(m.games) ? m.games : [null, null, null];
+  const myWins = gs.filter(x => x === currentUser.id).length;
+  const oppWins = gs.filter(x => x === oppId).length;
+  const stageOpen = isPlayoff
+    ? (!state.playoffs?.stagesOpen || !!state.playoffs.stagesOpen[stage])
+    : ((Array.isArray(state.startedWeeks) && state.startedWeeks.includes(m.week)) || (state.seasonStarted && m.week <= state.currentWeek));
+  const canReport = !m.winner && stageOpen && !!oppId;
+
+  const loserId = m.winner ? (m.p1 === m.winner ? m.p2 : m.p1) : null;
+  const loserStealInfo = loserId ? getStealableRosterInfo(loserId, m.protectedMon) : null;
+  const oppPreviewInfo = oppId ? getStealableRosterInfo(oppId, m.protectedMon) : null;
+
+  const canSteal = won && (!isPlayoff || stage !== "final") && !m.stealCompleted && loserStealInfo && !loserStealInfo.needsProtect && loserStealInfo.stealableMons.length > 0;
+  const canProtect = lost && (!isPlayoff || stage !== "final") && !m.stealCompleted && loserStealInfo && loserStealInfo.needsProtect;
+
+  const bg = !isPlayoff ? state.battleGroups.find(x => x.id === m.battleGroupId) : null;
+  const titleTxt = isPlayoff ? `${m.label} vs ${opp ? opp.username : "TBD"}` : `Week ${m.week} vs ${opp ? opp.username : "TBD"}`;
+  const subTxt = isPlayoff
+    ? `Playoffs • Best of 3 (Bo3) • ${stage === "final" ? "Grand Final" : "Winner steals 1 Pokémon PERMANENTLY"}`
+    : `${bg ? bg.name : ""} • Best of 3 (Bo3) • Series: ${myWins}–${oppWins}`;
+
+  return `<div class="card" style="${canReport ? 'border-color:rgba(16,185,129,0.55);' : ''}">
+    <div class="card-header">
+      <div>
+        <h2>${titleTxt}</h2>
+        <div class="card-sub">${subTxt}</div>
+      </div>
+      <span class="badge ${!m.winner ? (canReport ? 'b-green' : 'b-blue') : (won ? 'b-green' : 'b-red')}">${!m.winner ? (canReport ? `LIVE • ${myWins}-${oppWins}` : 'UPCOMING') : (won ? `VICTORY (${m.score || '2-0'})` : `DEFEAT (${m.score || '2-0'})`)}</span>
+    </div>
+
+    ${opp ? `<div style="margin-bottom:12px;">
+      <div style="font-size:0.74rem;color:var(--text-dim);text-transform:uppercase;font-weight:700;margin-bottom:6px;">${opp.username}'s Roster ${oppPreviewInfo && oppPreviewInfo.activeProtected ? `• 🛡️ Protected: ${oppPreviewInfo.activeProtected} (${oppPreviewInfo.maxPts}p)` : (oppPreviewInfo && oppPreviewInfo.topMons.length >= 2 ? `• 🛡️ ${oppPreviewInfo.topMons.length} Tied Highest (${oppPreviewInfo.maxPts}p — Loser Protects 1)` : "")}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        ${(oppM.roster || []).map(r => {
+          const isProt = oppPreviewInfo && oppPreviewInfo.activeProtected && r.name.toLowerCase() === oppPreviewInfo.activeProtected.toLowerCase();
+          return `<span class="mon-pill" style="${isProt ? 'border-color:rgba(245,158,11,0.7);background:rgba(245,158,11,0.14);' : ''}">${spriteImg(r.name, "sprite-sm")}${r.name} <span style="color:var(--cyan);">${r.points}p</span>${isProt ? ' 🛡️' : ''}${r.borrowedFrom ? ' <span style="font-size:0.65rem;color:#c4b5fd;">(Loan)</span>' : ''}</span>`;
+        }).join("") || '<span class="card-sub">Empty roster</span>'}
+      </div>
+    </div>` : ""}
+
+    ${canReport ? `
+      <div class="report-box" style="flex-direction:column;align-items:stretch;gap:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="font-size:0.78rem;font-weight:700;color:var(--cyan);text-transform:uppercase;">Best of 3 — Click Win or Lose per Round (First to 2 Wins!)</div>
+          <input id="repPass_${m.id}" type="password" placeholder="Enter your password first" style="max-width:240px;padding:7px 10px;" />
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
+          ${[0, 1, 2].map(idx => {
+            const gw = gs[idx];
+            const disabledR3 = idx === 2 && (myWins >= 2 || oppWins >= 2);
+            const rStatus = !gw ? "Not Played" : (gw === currentUser.id ? "✅ You Won" : "❌ You Lost");
+            const fnCall = isPlayoff ? `reportPlayoffBo3Game('${stage}','${m.id}',${idx}` : `reportBo3Game('${m.id}',${idx}`;
+            return `<div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid ${gw === currentUser.id ? 'rgba(16,185,129,0.5)' : (gw ? 'rgba(244,63,94,0.45)' : 'rgba(148,163,184,0.22)')};">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <strong style="font-size:0.84rem;">Round ${idx + 1}</strong>
+                <span style="font-size:0.72rem;color:var(--text-dim);">${rStatus}</span>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-success btn-sm" style="flex:1;" ${disabledR3 ? "disabled" : ""} onclick="${fnCall},'win')">Win</button>
+                <button class="btn btn-danger btn-sm" style="flex:1;" ${disabledR3 ? "disabled" : ""} onclick="${fnCall},'loss')">Lose</button>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>
+      </div>` : (!m.winner ? `<div class="card-sub" style="padding:8px 0;">⏳ Waiting for Admin to start ${isPlayoff ? stage.toUpperCase() : `Week ${m.week}`}.</div>` : "")}
+
+    ${canProtect ? `
+      <div style="margin-top:12px;padding:16px;border-radius:12px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.55);">
+        <h3 class="display-font" style="font-size:1rem;color:#fde68a;margin-bottom:8px;">🛡️ Protect 1 Highest-Value Pokémon (${loserStealInfo.maxPts} pts)</h3>
+        <div class="card-sub" style="margin-bottom:10px;">You have ${loserStealInfo.topMons.length} Pokémon tied for your highest value (${loserStealInfo.maxPts} pts). Choose <strong>1</strong> to protect — the other(s) will be stealable.</div>
+        <div class="grid-2">
+          <div class="form-group" style="margin:0;"><label>Choose 1 to Protect</label><select id="protSel_${m.id}">${loserStealInfo.topMons.map(r => `<option value="${r.name}">${r.name} (${r.points} pts)</option>`).join("")}</select></div>
+          <div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="protPass_${m.id}" type="password" placeholder="Enter your password" /></div>
+        </div>
+        <button class="btn btn-warning" style="margin-top:10px;" onclick="protectHighestMon('${m.id}',${isPlayoff ? "true" : "false"},${stage ? `'${stage}'` : "null"})">🛡️ Confirm Protect</button>
+      </div>` : ""}
+
+    ${won && !m.stealCompleted && loserStealInfo && loserStealInfo.needsProtect ? `
+      <div style="margin-top:12px;padding:12px 14px;border-radius:10px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.4);color:#fde68a;font-size:0.84rem;">
+        ⏳ Waiting for <strong>${opp ? opp.username : "opponent"}</strong> to protect 1 of their ${loserStealInfo.topMons.length} tied highest-value (${loserStealInfo.maxPts}p) Pokémon before you select your steal.
+      </div>` : ""}
+
+    ${canSteal ? `
+      <div style="margin-top:12px;padding:16px;border-radius:12px;background:rgba(6,10,20,0.85);border:1px solid rgba(167,139,250,0.5);">
+        <h3 class="display-font" style="font-size:1rem;color:#ddd6fe;margin-bottom:6px;">🗡️ Winner Steal — Choose 1 Opponent Pokémon ${isPlayoff ? "(PERMANENT)" : `(Arrives Week ${m.week + 1} • Returns Week ${m.week + 2})`}</h3>
+        <div class="card-sub" style="margin-bottom:10px;">🛡️ Protected (cannot steal): <strong>${loserStealInfo.activeProtected || "None"}</strong> (${loserStealInfo.maxPts} pts).</div>
+        <div class="grid-2">
+          <div class="form-group" style="margin:0;"><label>Choose Pokémon to Steal</label><select id="stSel_${m.id}">${loserStealInfo.stealableMons.map(r => `<option value="${r.name}">${r.name} (${r.points} pts)</option>`).join("")}</select></div>
+          <div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="stPass_${m.id}" type="password" placeholder="Enter your password" /></div>
+        </div>
+        <button class="btn btn-purple" style="margin-top:10px;" onclick="${isPlayoff ? `doPlayoffMatchSteal('${stage}','${m.id}')` : `doSteal('${m.id}','${oppId}')`}">🗡️ Confirm ${isPlayoff ? "Permanent " : ""}Steal</button>
+      </div>` : ""}
+
+    ${m.stealCompleted && m.stolenMon ? `
+      <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span class="badge b-purple">🗡️ Stolen: ${m.stolenMon}</span>
+        ${!isPlayoff ? `<span class="badge b-blue">${m.stealReturned ? "Returned to owner" : (m.stealDelivered ? `Active on winner's roster • Returns Week ${m.returnWeek}` : `Will arrive when Week ${m.deliverWeek} starts • Returns Week ${m.returnWeek}`)}</span>` : `<span class="badge b-amber">Permanent Playoff Steal</span>`}
+      </div>` : ""}
+  </div>`;
+}
+
 export function viewPlayerMatchup(el, currentUser) {
-  const ms = state.matchups.filter(x => x.p1 === currentUser.id || x.p2 === currentUser.id).sort((a,b)=>a.week-b.week);
-  if (!ms.length) {
-    el.innerHTML = `<div class="card"><div class="card-sub">No 7-week matchups generated yet.</div></div>`;
+  const myM = getMeta(currentUser.id);
+  const ms = state.matchups.filter(x => x.p1 === currentUser.id || x.p2 === currentUser.id).sort((a, b) => a.week - b.week);
+
+  // Collect active Playoff matches for this player too
+  const playoffBlocks = [];
+  if (state.playoffs) {
+    const po = state.playoffs;
+    ["playIn", "qf", "sf"].forEach(st => {
+      (po[st] || []).forEach(pm => {
+        if (pm.p1 === currentUser.id || pm.p2 === currentUser.id) {
+          playoffBlocks.push(_renderBo3AndStealCard(pm, currentUser, true, st));
+        }
+      });
+    });
+    if (po.final && (po.final.p1 === currentUser.id || po.final.p2 === currentUser.id)) {
+      playoffBlocks.push(_renderBo3AndStealCard(po.final, currentUser, true, "final"));
+    }
+  }
+
+  // Show active borrowed mons & pending incoming steals banner
+  const borrowedNow = (myM.roster || []).filter(r => r && r.borrowedFrom);
+  const pendingIn = state.matchups.filter(m => m.stealPending && !m.stealDelivered && m.stealTo === currentUser.id);
+  const loanBanner = (borrowedNow.length || pendingIn.length) ? `
+    <div class="card" style="border-color:rgba(168,85,247,0.45);">
+      <div class="card-header"><h2>🗡️ My Stolen / Borrowed Pokémon Status</h2></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        ${borrowedNow.map(r => `<span class="badge b-purple">Active Loan: ${r.name} (from ${r.borrowedFromName} • Returns Week ${r.returnWeek})</span>`).join("")}
+        ${pendingIn.map(m => `<span class="badge b-blue">Incoming: ${m.stolenMon} (Arrives Week ${m.deliverWeek} • Returns Week ${m.returnWeek})</span>`).join("")}
+      </div>
+    </div>` : "";
+
+  if (!ms.length && !playoffBlocks.length) {
+    el.innerHTML = `<div class="card"><div class="card-sub">No matchups created yet. Once Admin creates and starts Week 1, your Best-of-3 match screen will appear here.</div></div>`;
     return;
   }
-  el.innerHTML = ms.map(m => {
-    const oppId = m.p1 === currentUser.id ? m.p2 : m.p1, opp = getUser(oppId), oppM = getMeta(oppId), won = m.winner === currentUser.id;
-    const canSteal = won && !m.stealCompleted && getMeta(currentUser.id).roster.length < ROSTER_SLOTS && oppM.roster.length > 0;
-    return `<div class="card">
-      <div class="card-header"><h2>Week ${m.week} vs ${opp.username}</h2><span class="badge ${!m.winner?'b-amber':won?'b-green':'b-red'}">${!m.winner?'PENDING':won?'VICTORY':'DEFEAT'}</span></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">${oppM.roster.map(r=>`<span class="mon-pill">${spriteImg(r.name,"sprite-sm")}${r.name} <span style="color:var(--cyan);">${r.points}p</span></span>`).join("")||'<span class="card-sub">Empty roster</span>'}</div>
-      ${!m.winner?`<div class="report-box"><div style="flex:1;min-width:180px;"><label style="font-size:0.7rem;color:var(--text-dim);display:block;margin-bottom:4px;text-transform:uppercase;font-weight:700;">Report Match Result (Password Required)</label><input id="repPass_${m.id}" type="password" placeholder="Enter your password" /></div><button class="btn btn-success" onclick="reportMyMatch('${m.id}','win')">I Won</button><button class="btn btn-danger" onclick="reportMyMatch('${m.id}','loss')">I Lost</button></div>`:""}
-      ${m.stealCompleted?`<div class="badge b-purple" style="margin-top:8px;">Stolen: ${m.stolenMon}</div>`:""}
-      ${canSteal?`<div style="margin-top:12px;padding:16px;border-radius:12px;background:rgba(6,10,20,0.8);border:1px solid rgba(167,139,250,0.45);"><h3 class="display-font" style="font-size:1rem;color:#ddd6fe;margin-bottom:10px;">Winner Steal — Claim 1 Opponent Pokémon</h3><div class="grid-2"><div class="form-group" style="margin:0;"><label>Choose Pokémon</label><select id="stSel_${m.id}">${oppM.roster.map(r=>`<option value="${r.name}">${r.name} (${r.points} pts)</option>`).join("")}</select></div><div class="form-group" style="margin:0;"><label>Confirm Password</label><input id="stPass_${m.id}" type="password" placeholder="Enter your password" /></div></div><button class="btn btn-purple" style="margin-top:12px;" onclick="doSteal('${m.id}','${oppId}')">Steal Pokémon</button></div>`:""}
-    </div>`;
-  }).join("");
+
+  el.innerHTML = loanBanner + playoffBlocks.join("") + ms.map(m => _renderBo3AndStealCard(m, currentUser, false, null)).join("");
 }
 
 let _activePoolUser = null;

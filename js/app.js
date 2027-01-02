@@ -12,24 +12,24 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=51";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=51";
+} from "./config.js?v=53";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=53";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getSpectators, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
-  generateRoundRobin, getGroupStandings, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, mutatePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
-} from "./state.js?v=51";
+  generateRoundRobin, getGroupStandings, getStealableRosterInfo, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, mutatePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
+} from "./state.js?v=53";
 import {
-  viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks,
+  viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks, setMatchesGroupFilter, setMatchesWeekFilter,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch, viewTrades, setFreeAgentFilter, onFreeAgentSearch, renderFreeAgentRows,
   setAdminTradeStatusFilter, setAdminTradePoolFilter, onAdminTradeSearch,
   toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
   setAdminTradeHistFilter, onAdminTradeHistSearch,
   getAdminTradeShownCompletedIds, getAdminTradeSelectedIds, clearAdminTradeSelection
-} from "./ui.js?v=51";
+} from "./ui.js?v=53";
 
 let currentUser = null;
 let currentTab = "";
@@ -244,7 +244,8 @@ function renderTabs() {
           { id: "my_roster", label: "My 12 Slots" },
           { id: "players_picks", label: "Players Picks" },
           { id: "leaderboard", label: "Leaderboards & Groups" },
-          { id: "my_matchup", label: "Matchups & Steal" },
+          { id: "my_matchup", label: "My Matchup (Bo3)" },
+          { id: "weeks", label: "All Matches" },
           { id: "playoffs", label: "Playoffs" },
           { id: "pool", label: "Pokémon Pool (365)" },
           ...(!getMeta(currentUser.id).tradesFinished ? [{ id: "trades", label: "Trades" }] : []),
@@ -264,7 +265,7 @@ function renderTabs() {
   if (currentTab === "all_names") return viewAllPlayerNames(b);
   if (currentTab === "draft_boards") return viewDraftBoards(b, currentUser);
   if (currentTab === "leaderboard") return viewLeaderboards(b, currentUser);
-  if (currentTab === "weeks") return viewWeeks(b);
+  if (currentTab === "weeks") return viewWeeks(b, currentUser);
   if (currentTab === "playoffs") return viewPlayoffs(b, currentUser);
   if (currentTab === "player_draft") return viewPlayerDraft(b, currentUser);
   if (currentTab === "my_roster") return viewPlayerRoster(b, currentUser);
@@ -457,116 +458,503 @@ async function skipTurn(gid) {
   renderTabs();
 }
 
+function _ensureSeasonArrays() {
+  if (!Array.isArray(state.createdWeeks)) state.createdWeeks = [];
+  if (!Array.isArray(state.startedWeeks)) state.startedWeeks = [];
+  if (!state.roundRobinPlan || typeof state.roundRobinPlan !== "object") state.roundRobinPlan = {};
+  if (!Array.isArray(state.matchups)) state.matchups = [];
+}
+
+function _processBorrowedPokemonForWeek(targetWeek) {
+  let returnedCount = 0;
+  let deliveredCount = 0;
+  const players = getPlayers();
+
+  // 1. Return any temporary stolen Pokémon whose returnWeek <= targetWeek
+  players.forEach(p => {
+    const pm = getMeta(p.id);
+    if (!Array.isArray(pm.roster)) pm.roster = [];
+    for (let i = pm.roster.length - 1; i >= 0; i--) {
+      const mon = pm.roster[i];
+      if (mon && mon.borrowedFrom && Number(mon.returnWeek || 0) <= targetWeek) {
+        const ownerM = getMeta(mon.borrowedFrom);
+        if (!Array.isArray(ownerM.roster)) ownerM.roster = [];
+        const cleanMon = { ...mon };
+        delete cleanMon.borrowedFrom;
+        delete cleanMon.borrowedFromName;
+        delete cleanMon.borrowedWeek;
+        delete cleanMon.returnWeek;
+        delete cleanMon.matchId;
+        if (!ownerM.roster.some(r => r.name.toLowerCase() === cleanMon.name.toLowerCase())) {
+          ownerM.roster.push(cleanMon);
+        }
+        pm.roster.splice(i, 1);
+        if (mon.matchId) {
+          const mm = state.matchups.find(x => x.id === mon.matchId);
+          if (mm) mm.stealReturned = true;
+        }
+        returnedCount++;
+      }
+    }
+  });
+
+  // 2. Deliver any pending steals from previous week(s) whose deliverWeek <= targetWeek
+  (state.matchups || []).forEach(m => {
+    if (!m.stealPending || m.stealDelivered || !m.stolenMon || !m.stealFrom || !m.stealTo) return;
+    if (Number(m.deliverWeek || (m.week + 1)) > targetWeek) return;
+    const fromM = getMeta(m.stealFrom);
+    const toM = getMeta(m.stealTo);
+    const fromU = getUser(m.stealFrom);
+    if (!Array.isArray(fromM.roster) || !Array.isArray(toM.roster)) return;
+    const idx = fromM.roster.findIndex(r => r && !r.borrowedFrom && r.name.toLowerCase() === m.stolenMon.toLowerCase());
+    if (idx !== -1) {
+      const [mon] = fromM.roster.splice(idx, 1);
+      toM.roster.push({
+        ...mon,
+        borrowedFrom: m.stealFrom,
+        borrowedFromName: fromU ? fromU.username : "Owner",
+        borrowedWeek: m.week,
+        returnWeek: Number(m.returnWeek || (m.week + 2)),
+        matchId: m.id
+      });
+      m.stealDelivered = true;
+      m.stealPending = false;
+      deliveredCount++;
+    }
+  });
+
+  return { returnedCount, deliveredCount };
+}
+
+function _returnAllRegularSeasonBorrows() {
+  return _processBorrowedPokemonForWeek(999).returnedCount;
+}
+
 async function rollBattleGroups() {
-  if (!(await requireAdminPassword("roll battle groups"))) return;
-  const ids = shuffle(getPlayers().map(p => p.id));
-  state.battleGroups.forEach((bg, i) => {
-    bg.playerIds = ids.slice(i * 8, (i + 1) * 8);
-    bg.playerIds.forEach(pid => getMeta(pid).battleGroupId = bg.id);
+  if (!(await requireAdminPassword("create 4 battle pools"))) return;
+  const players = getPlayers();
+  const poolA = shuffle(players.filter(p => getMeta(p.id).draftGroupId === 1).map(p => p.id));
+  const poolB = shuffle(players.filter(p => getMeta(p.id).draftGroupId === 2).map(p => p.id));
+  if (poolA.length < 2 || poolB.length < 2) {
+    return toast("Both Pool A and Pool B need assigned players before dividing into 8+8 battle groups.");
+  }
+  const midA = Math.ceil(poolA.length / 2);
+  const midB = Math.ceil(poolB.length / 2);
+  const splits = [
+    { id: 1, name: "Group A (Pool A)", poolId: 1, playerIds: poolA.slice(0, midA) },
+    { id: 2, name: "Group B (Pool A)", poolId: 1, playerIds: poolA.slice(midA) },
+    { id: 3, name: "Group C (Pool B)", poolId: 2, playerIds: poolB.slice(0, midB) },
+    { id: 4, name: "Group D (Pool B)", poolId: 2, playerIds: poolB.slice(midB) }
+  ];
+  state.battleGroups = splits;
+  state.roundRobinPlan = {};
+  splits.forEach(bg => {
+    bg.playerIds.forEach(pid => { getMeta(pid).battleGroupId = bg.id; });
+    state.roundRobinPlan[String(bg.id)] = generateRoundRobin(bg.playerIds);
   });
   state.battleRolled = true;
+  state.seasonStarted = false;
+  state.currentWeek = 0;
+  state.createdWeeks = [];
+  state.startedWeeks = [];
+  state.matchups = [];
   renderTabs();
-  toast("Rolled 4 Battle Groups (8/8/8/8).");
+  toast(`Created 4 Battle Pools: Pool A (${splits[0].playerIds.length}+${splits[1].playerIds.length}) & Pool B (${splits[2].playerIds.length}+${splits[3].playerIds.length})!`);
   saveState(toast);
 }
 
-async function generateSeason() {
-  if (!(await requireAdminPassword("generate the 7-week schedule"))) return;
-  state.matchups = [];
+async function adminCreateWeek(weekNum) {
+  if (!(await requireAdminPassword(`create Week ${weekNum} matches`))) return;
+  if (!state.battleRolled) return toast("Create the 4 Battle Pools first.");
+  _ensureSeasonArrays();
+  const w = Number(weekNum);
+  if (w < 1 || w > TOTAL_WEEKS) return;
+  if (state.createdWeeks.includes(w) || state.matchups.some(m => m.week === w)) {
+    return toast(`Week ${w} is already created.`);
+  }
   state.battleGroups.forEach(bg => {
-    generateRoundRobin(bg.playerIds).forEach((pairs, w) => {
-      pairs.forEach(([p1, p2], i) => {
-        state.matchups.push({
-          id: `w${w+1}_g${bg.id}_m${i}`,
-          week: w + 1,
-          battleGroupId: bg.id,
-          p1, p2,
-          winner: null,
-          stolenMon: null,
-          stealCompleted: false
-        });
+    const key = String(bg.id);
+    if (!Array.isArray(state.roundRobinPlan[key]) || !state.roundRobinPlan[key].length) {
+      state.roundRobinPlan[key] = generateRoundRobin(bg.playerIds);
+    }
+    const pairs = state.roundRobinPlan[key][w - 1] || [];
+    pairs.forEach(([p1, p2], i) => {
+      state.matchups.push({
+        id: `w${w}_g${bg.id}_m${i}`,
+        week: w,
+        battleGroupId: bg.id,
+        format: "Bo3",
+        p1, p2,
+        games: [null, null, null],
+        winner: null,
+        score: null,
+        reportedBy: null,
+        protectedMon: null,
+        needsLoserProtect: false,
+        stolenMon: null,
+        stealCompleted: false,
+        stealPending: false,
+        stealDelivered: false,
+        stealReturned: false,
+        deliverWeek: w + 1,
+        returnWeek: w + 2,
+        stealFrom: null,
+        stealTo: null
       });
     });
   });
-  state.currentWeek = 1;
+  state.createdWeeks.push(w);
+  state.createdWeeks.sort((a, b) => a - b);
   saveState(toast);
-  toast("7-week schedule generated for all 4 groups!");
+  toast(`Week ${w} Bo3 matchups created across all 4 pools!`);
   renderTabs();
 }
 
-async function setMatchWinner(mid, wid) {
+async function adminStartWeek(weekNum) {
+  if (!(await requireAdminPassword(`start Week ${weekNum}`))) return;
+  _ensureSeasonArrays();
+  const w = Number(weekNum);
+  if (!state.createdWeeks.includes(w) && !state.matchups.some(m => m.week === w)) {
+    return toast(`Create Week ${w} first before starting it.`);
+  }
+  if (state.startedWeeks.includes(w)) {
+    return toast(`Week ${w} has already started.`);
+  }
+  const { returnedCount, deliveredCount } = _processBorrowedPokemonForWeek(w);
+  state.startedWeeks.push(w);
+  state.startedWeeks.sort((a, b) => a - b);
+  state.seasonStarted = true;
+  state.currentWeek = Math.max(state.currentWeek || 0, w);
+  saveState(toast);
+  const parts = [`Week ${w} (Bo3) started!`];
+  if (deliveredCount > 0) parts.push(`${deliveredCount} stolen mon(s) delivered to winners`);
+  if (returnedCount > 0) parts.push(`${returnedCount} borrowed mon(s) returned to owners`);
+  toast(parts.join(" • "));
+  renderTabs();
+}
+
+// Keep legacy generateSeason & startBattleWeek wrappers for safety
+async function generateSeason() {
+  for (let w = 1; w <= TOTAL_WEEKS; w++) {
+    if (!state.matchups.some(m => m.week === w)) {
+      await adminCreateWeek(w);
+    }
+  }
+}
+
+async function startBattleWeek() {
+  _ensureSeasonArrays();
+  const nextW = (state.startedWeeks.length ? Math.max(...state.startedWeeks) : 0) + 1;
+  if (nextW <= TOTAL_WEEKS) await adminStartWeek(nextW);
+}
+
+function _finalizeMatchWinner(m, wid, scoreStr, reporterName, isPlayoff = false, stage = null) {
+  if (!m || m.winner) return false;
+  m.winner = wid;
+  m.score = scoreStr || "2-0";
+  m.reportedBy = reporterName || "Admin";
+  const lid = m.p1 === wid ? m.p2 : m.p1;
+  if (!isPlayoff) {
+    getMeta(wid).wins = (getMeta(wid).wins || 0) + 1;
+    getMeta(lid).losses = (getMeta(lid).losses || 0) + 1;
+  } else {
+    const po = state.playoffs;
+    if (po) {
+      if (stage === "playIn") {
+        const q = po.qf.find(x => x.fromPlayIn === m.id);
+        if (q) q.p2 = wid;
+      } else if (stage === "qf") {
+        po.sf.forEach(s => {
+          if (s.fromA === m.id) s.p1 = wid;
+          if (s.fromB === m.id) s.p2 = wid;
+        });
+      } else if (stage === "sf") {
+        if (m.id === "sf_0") po.final.p1 = wid;
+        if (m.id === "sf_1") po.final.p2 = wid;
+      } else if (stage === "final") {
+        po.champion = wid;
+      }
+    }
+  }
+  // Evaluate highest-value protection rule for the loser
+  if (!isPlayoff || stage !== "final") {
+    const info = getStealableRosterInfo(lid, m.protectedMon);
+    if (info.needsProtect) {
+      m.needsLoserProtect = true;
+      m.protectedMon = null;
+    } else {
+      m.needsLoserProtect = false;
+      m.protectedMon = info.activeProtected;
+    }
+  }
+  return true;
+}
+
+async function setMatchWinner(mid, wid, scoreStr = "2-0") {
   if (!(await requireAdminPassword("set match winner"))) return;
   const m = state.matchups.find(x => x.id === mid);
   if (!m || m.winner) return;
-  m.winner = wid;
   const lid = m.p1 === wid ? m.p2 : m.p1;
-  getMeta(wid).wins++;
-  getMeta(lid).losses++;
-  if (state.matchups.filter(x => x.week === state.currentWeek).every(x => x.winner) && state.currentWeek < TOTAL_WEEKS) {
-    state.currentWeek++;
-  }
+  m.games = scoreStr === "2-1" ? [wid, lid, wid] : [wid, wid, null];
+  _finalizeMatchWinner(m, wid, scoreStr, "Admin", false);
   saveState(toast);
-  toast("Result saved! Winner may now steal 1 Pokémon.");
+  toast(m.needsLoserProtect
+    ? "Result saved! Loser has tied highest-value mons and must protect 1 before winner steals."
+    : "Bo3 result saved! Winner may now select 1 Pokémon to steal (arrives next week).");
   renderTabs();
 }
 
-function reportMyMatch(mid, outcome) {
-  const pass = document.getElementById("repPass_" + mid)?.value;
-  if (currentUser.password && pass !== currentUser.password) return toast("Incorrect password.");
+async function reportBo3Game(mid, gameIdx, outcome) {
+  if (!currentUser || currentUser.role !== "player") return;
+  _ensureSeasonArrays();
   const m = state.matchups.find(x => x.id === mid);
-  if (!m || m.winner) return toast("Result already recorded.");
+  if (!m) return toast("Match not found.");
+  if (m.winner) return toast("This match is already completed.");
+  if (!state.startedWeeks.includes(m.week) && !(state.seasonStarted && m.week <= state.currentWeek)) {
+    return toast(`Week ${m.week} has not started yet. Wait for Admin to click Start Week ${m.week}.`);
+  }
+  if (m.p1 !== currentUser.id && m.p2 !== currentUser.id) return toast("This is not your match.");
+  const pass = document.getElementById("repPass_" + mid)?.value || "";
+  const activeUser = getUser(currentUser.id) || currentUser;
+  const pwRes = await verifyPlayerPassword(activeUser, pass);
+  if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+
+  if (!Array.isArray(m.games) || m.games.length !== 3) m.games = [null, null, null];
   const oppId = m.p1 === currentUser.id ? m.p2 : m.p1;
-  setMatchWinner(mid, outcome === "win" ? currentUser.id : oppId);
+  const roundWinner = outcome === "win" ? currentUser.id : oppId;
+  m.games[gameIdx] = roundWinner;
+
+  const p1Wins = m.games.filter(x => x === m.p1).length;
+  const p2Wins = m.games.filter(x => x === m.p2).length;
+  if (p1Wins >= 2 || p2Wins >= 2) {
+    const wid = p1Wins >= 2 ? m.p1 : m.p2;
+    const wScore = Math.max(p1Wins, p2Wins);
+    const lScore = Math.min(p1Wins, p2Wins);
+    _finalizeMatchWinner(m, wid, `${wScore}-${lScore}`, activeUser.username, false);
+    saveState(toast);
+    toast(wid === currentUser.id
+      ? `Match Won (${wScore}-${lScore} Bo3)! ${m.needsLoserProtect ? "Waiting for opponent to protect 1 tied highest-value mon." : "Select 1 Pokémon to steal!"}`
+      : `Match Lost (${wScore}-${lScore} Bo3). ${m.needsLoserProtect ? "You have tied highest-value mons — click Protect to save 1!" : ""}`);
+  } else {
+    saveState(toast);
+    toast(`Round ${gameIdx + 1} recorded! Score: ${p1Wins}-${p2Wins}`);
+  }
+  renderTabs();
+}
+
+async function reportMyMatch(mid, outcome) {
+  await reportBo3Game(mid, 0, outcome);
+}
+
+async function protectHighestMon(mid, isPlayoff = false, stage = null) {
+  if (!currentUser) return;
+  const sel = document.getElementById("protSel_" + mid);
+  const monName = (sel?.value || "").trim();
+  if (!monName) return toast("Select which highest-value Pokémon to protect.");
+  let m = null;
+  if (isPlayoff && state.playoffs) {
+    m = stage === "final" ? state.playoffs.final : (state.playoffs[stage] || []).find(x => x.id === mid);
+  } else {
+    m = state.matchups.find(x => x.id === mid);
+  }
+  if (!m || !m.winner) return toast("Match not completed yet.");
+  const loserId = m.p1 === m.winner ? m.p2 : m.p1;
+  if (currentUser.role !== "admin") {
+    if (currentUser.id !== loserId) return toast("Only the losing player can choose which tied highest-value Pokémon to protect.");
+    const pass = document.getElementById("protPass_" + mid)?.value || "";
+    const activeUser = getUser(currentUser.id) || currentUser;
+    const pwRes = await verifyPlayerPassword(activeUser, pass);
+    if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+  }
+  const info = getStealableRosterInfo(loserId, monName);
+  if (!info.activeProtected || info.activeProtected.toLowerCase() !== monName.toLowerCase()) {
+    return toast("You can only protect one of your highest-value Pokémon.");
+  }
+  m.protectedMon = info.activeProtected;
+  m.needsLoserProtect = false;
+  saveState(toast);
+  toast(`🛡️ Protected ${m.protectedMon}! Winner can now choose from your remaining Pokémon.`);
+  renderTabs();
 }
 
 async function generatePlayoffs() {
-  if (!(await requireAdminPassword("launch playoffs"))) return;
-  const playIn = [], qf = [];
+  if (!(await requireAdminPassword("create Playoffs"))) return;
+  if (!state.battleRolled) return toast("Create Battle Pools first.");
+  // Return any remaining regular-season temporary borrowed mons so everyone enters Playoffs clean
+  const returned = _returnAllRegularSeasonBorrows();
+  const playIn = [], qf = [], seed1Steals = [];
   state.battleGroups.forEach((bg, i) => {
     const st = getGroupStandings(bg.id);
     const pi = `pi_${i}`;
-    playIn.push({ id: pi, label: `${bg.name} #2 vs #3`, p1: st[1], p2: st[2], winner: null });
-    qf.push({ id: `qf_${i}`, label: `${bg.name} QF (#1 vs W)`, p1: st[0], p2: null, fromPlayIn: pi, winner: null });
+    seed1Steals.push({
+      groupId: bg.id,
+      groupName: bg.name,
+      seed1Id: st[0] || null,
+      rank4to8Ids: st.slice(3, 8),
+      stolenMon: null,
+      stolenFromId: null,
+      stolenFromName: null,
+      completed: false
+    });
+    playIn.push({
+      id: pi, groupId: bg.id, label: `${bg.name} Play-In (#2 vs #3)`,
+      p1: st[1] || null, p2: st[2] || null,
+      games: [null, null, null], winner: null, score: null,
+      protectedMon: null, needsLoserProtect: false, stolenMon: null, stealCompleted: false
+    });
+    qf.push({
+      id: `qf_${i}`, groupId: bg.id, label: `${bg.name} QF (#1 vs Play-In W)`,
+      p1: st[0] || null, p2: null, fromPlayIn: pi,
+      games: [null, null, null], winner: null, score: null,
+      protectedMon: null, needsLoserProtect: false, stolenMon: null, stealCompleted: false
+    });
   });
   state.playoffs = {
+    seed1Steals,
+    stagesOpen: { playIn: true, qf: false, sf: false, final: false },
     playIn, qf,
     sf: [
-      { id: "sf_0", label: "Semifinal 1", p1: null, p2: null, fromA: "qf_0", fromB: "qf_1", winner: null },
-      { id: "sf_1", label: "Semifinal 2", p1: null, p2: null, fromA: "qf_2", fromB: "qf_3", winner: null }
+      { id: "sf_0", label: "Semifinal 1 (Grp A vs Grp B)", p1: null, p2: null, fromA: "qf_0", fromB: "qf_1", games: [null, null, null], winner: null, score: null, protectedMon: null, needsLoserProtect: false, stolenMon: null, stealCompleted: false },
+      { id: "sf_1", label: "Semifinal 2 (Grp C vs Grp D)", p1: null, p2: null, fromA: "qf_2", fromB: "qf_3", games: [null, null, null], winner: null, score: null, protectedMon: null, needsLoserProtect: false, stolenMon: null, stealCompleted: false }
     ],
-    final: { id: "final", label: "Grand Final", p1: null, p2: null, winner: null },
+    final: { id: "final", label: "Grand Final (Bo3)", p1: null, p2: null, games: [null, null, null], winner: null, score: null },
     champion: null
   };
   currentTab = "playoffs";
   renderTabs();
-  toast("Playoffs bracket launched!");
+  toast(`Playoffs created! #1 Seeds can steal from ranks #4–#8, and #2 vs #3 Play-Ins are live!${returned ? ` (${returned} temp borrow(s) returned first)` : ""}`);
   saveState(toast);
 }
 
-async function setPlayoffWinner(stage, mid, wid) {
+async function adminStartPlayoffStage(stage) {
+  if (!(await requireAdminPassword(`start Playoff stage (${stage.toUpperCase()})`))) return;
+  const po = state.playoffs;
+  if (!po) return toast("Create Playoffs first.");
+  if (!po.stagesOpen) po.stagesOpen = { playIn: true, qf: false, sf: false, final: false };
+  po.stagesOpen[stage] = true;
+  saveState(toast);
+  const label = stage === "qf" ? "Quarterfinals (#1 vs Play-In Winners)" : (stage === "sf" ? "Semifinals" : "Grand Final");
+  toast(`${label} started!`);
+  renderTabs();
+}
+
+async function setPlayoffWinner(stage, mid, wid, scoreStr = "2-0") {
   if (!(await requireAdminPassword("set playoff winner"))) return;
   const po = state.playoffs;
   if (!po) return;
   const match = stage === "final" ? po.final : po[stage].find(x => x.id === mid);
   if (!match || match.winner || !match.p1 || !match.p2) return;
-  match.winner = wid;
-  if (stage === "playIn") {
-    const q = po.qf.find(x => x.fromPlayIn === mid);
-    if (q) q.p2 = wid;
-  } else if (stage === "qf") {
-    po.sf.forEach(s => {
-      if (s.fromA === mid) s.p1 = wid;
-      if (s.fromB === mid) s.p2 = wid;
-    });
-  } else if (stage === "sf") {
-    if (mid === "sf_0") po.final.p1 = wid;
-    if (mid === "sf_1") po.final.p2 = wid;
-  } else if (stage === "final") {
-    po.champion = wid;
+  const lid = match.p1 === wid ? match.p2 : match.p1;
+  match.games = scoreStr === "2-1" ? [wid, lid, wid] : [wid, wid, null];
+  _finalizeMatchWinner(match, wid, scoreStr, "Admin", true, stage);
+  renderTabs();
+  toast(`${getUser(wid).username} advances!${stage !== "final" ? " Winner may steal 1 Pokémon permanently." : " 🏆 LEAGUE CHAMPION!"}`);
+  saveState(toast);
+}
+
+async function reportPlayoffBo3Game(stage, mid, gameIdx, outcome) {
+  if (!currentUser || currentUser.role !== "player") return;
+  const po = state.playoffs;
+  if (!po) return;
+  if (po.stagesOpen && !po.stagesOpen[stage]) {
+    return toast(`Wait for Admin to start ${stage.toUpperCase()} first.`);
+  }
+  const match = stage === "final" ? po.final : (po[stage] || []).find(x => x.id === mid);
+  if (!match || match.winner || !match.p1 || !match.p2) return toast("Match is not ready or already finished.");
+  if (match.p1 !== currentUser.id && match.p2 !== currentUser.id) return toast("This is not your playoff match.");
+  const pass = document.getElementById("repPass_" + mid)?.value || "";
+  const activeUser = getUser(currentUser.id) || currentUser;
+  const pwRes = await verifyPlayerPassword(activeUser, pass);
+  if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+
+  if (!Array.isArray(match.games) || match.games.length !== 3) match.games = [null, null, null];
+  const oppId = match.p1 === currentUser.id ? match.p2 : match.p1;
+  match.games[gameIdx] = outcome === "win" ? currentUser.id : oppId;
+
+  const p1Wins = match.games.filter(x => x === match.p1).length;
+  const p2Wins = match.games.filter(x => x === match.p2).length;
+  if (p1Wins >= 2 || p2Wins >= 2) {
+    const wid = p1Wins >= 2 ? match.p1 : match.p2;
+    const wScore = Math.max(p1Wins, p2Wins);
+    const lScore = Math.min(p1Wins, p2Wins);
+    _finalizeMatchWinner(match, wid, `${wScore}-${lScore}`, activeUser.username, true, stage);
+    saveState(toast);
+    toast(stage === "final"
+      ? `🏆 ${getUser(wid).username} wins the Grand Final (${wScore}-${lScore})!`
+      : `${getUser(wid).username} wins (${wScore}-${lScore})! Winner gets a PERMANENT steal.`);
+  } else {
+    saveState(toast);
+    toast(`Playoff Round ${gameIdx + 1} recorded! Score: ${p1Wins}-${p2Wins}`);
   }
   renderTabs();
-  toast(`${getUser(wid).username} advances!`);
+}
+
+async function doPlayoffSeed1Steal(groupId) {
+  if (!currentUser) return;
+  const po = state.playoffs;
+  if (!po || !Array.isArray(po.seed1Steals)) return;
+  const entry = po.seed1Steals.find(x => x.groupId === groupId);
+  if (!entry || entry.completed) return toast("This #1 Seed steal is already completed.");
+  if (currentUser.role !== "admin" && currentUser.id !== entry.seed1Id) {
+    return toast("Only the #1 seed of this group can claim this steal.");
+  }
+  const val = (document.getElementById("seed1StealSel_" + groupId)?.value || "").trim();
+  if (!val || !val.includes("::")) return toast("Select a Pokémon from ranks #4–#8.");
+  const [targetPid, monName] = val.split("::");
+  if (!entry.rank4to8Ids.includes(targetPid)) return toast("Selected player is not ranked 4th–8th.");
+  if (currentUser.role !== "admin") {
+    const pass = document.getElementById("seed1StealPass_" + groupId)?.value || "";
+    const activeUser = getUser(currentUser.id) || currentUser;
+    const pwRes = await verifyPlayerPassword(activeUser, pass);
+    if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+  }
+  const fromM = getMeta(targetPid);
+  const toM = getMeta(entry.seed1Id);
+  const idx = (fromM.roster || []).findIndex(r => r && r.name.toLowerCase() === monName.toLowerCase());
+  if (idx === -1) return toast("Pokémon not found on that player's roster.");
+  const [stolen] = fromM.roster.splice(idx, 1);
+  toM.roster.push({ ...stolen, permanentStealFrom: getUser(targetPid)?.username || "Player" });
+  entry.stolenMon = stolen.name;
+  entry.stolenFromId = targetPid;
+  entry.stolenFromName = getUser(targetPid)?.username || "Player";
+  entry.completed = true;
   saveState(toast);
+  toast(`🏆 #1 Seed permanently stole ${stolen.name} from ${entry.stolenFromName}!`);
+  renderTabs();
+}
+
+async function doPlayoffMatchSteal(stage, mid) {
+  if (!currentUser) return;
+  const po = state.playoffs;
+  if (!po) return;
+  const m = (po[stage] || []).find(x => x.id === mid);
+  if (!m || !m.winner || m.stealCompleted) return toast("Steal unavailable or already completed.");
+  if (currentUser.role !== "admin" && currentUser.id !== m.winner) return toast("Only the match winner can steal.");
+  const loserId = m.p1 === m.winner ? m.p2 : m.p1;
+  const info = getStealableRosterInfo(loserId, m.protectedMon);
+  if (info.needsProtect) return toast("Waiting for the losing player to protect 1 of their tied highest-value Pokémon.");
+  const name = (document.getElementById("stSel_" + mid)?.value || "").trim();
+  if (!name) return toast("Choose a Pokémon to steal.");
+  if (!info.stealableMons.some(r => r.name.toLowerCase() === name.toLowerCase())) {
+    return toast(`${name} is protected (highest-value Pokémon) and cannot be stolen.`);
+  }
+  if (currentUser.role !== "admin") {
+    const pass = document.getElementById("stPass_" + mid)?.value || "";
+    const activeUser = getUser(currentUser.id) || currentUser;
+    const pwRes = await verifyPlayerPassword(activeUser, pass);
+    if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+  }
+  const oppM = getMeta(loserId);
+  const winM = getMeta(m.winner);
+  const idx = oppM.roster.findIndex(r => r && !r.borrowedFrom && r.name.toLowerCase() === name.toLowerCase());
+  if (idx === -1) return toast("Pokémon not found.");
+  const [stolen] = oppM.roster.splice(idx, 1);
+  winM.roster.push({ ...stolen, permanentStealFrom: getUser(loserId)?.username || "Opponent" });
+  m.stolenMon = stolen.name;
+  m.stealCompleted = true;
+  saveState(toast);
+  toast(`🗡️ Permanently stole ${stolen.name}! Added to roster immediately.`);
+  renderTabs();
 }
 
 async function adminReset() {
@@ -813,20 +1201,35 @@ async function adminAddManualPokemon() {
   renderTabs();
 }
 
-function doSteal(mid, oppId) {
-  const name = document.getElementById("stSel_" + mid).value;
-  const pass = document.getElementById("stPass_" + mid).value;
-  if (currentUser.password && pass !== currentUser.password) return toast("Incorrect password.");
-  const oppM = getMeta(oppId), myM = getMeta(currentUser.id);
-  const idx = oppM.roster.findIndex(r => r.name === name);
-  if (idx === -1) return toast("Pokémon not found.");
-  const [stolen] = oppM.roster.splice(idx, 1);
-  myM.roster.push(stolen);
+async function doSteal(mid, oppId) {
+  if (!currentUser || currentUser.role !== "player") return;
   const m = state.matchups.find(x => x.id === mid);
+  if (!m || m.winner !== currentUser.id || m.stealCompleted) return toast("Steal unavailable.");
+  const info = getStealableRosterInfo(oppId, m.protectedMon);
+  if (info.needsProtect) {
+    return toast("Waiting for opponent to protect 1 of their tied highest-value Pokémon first.");
+  }
+  const name = (document.getElementById("stSel_" + mid)?.value || "").trim();
+  if (!name) return toast("Choose a Pokémon to steal.");
+  if (!info.stealableMons.some(r => r.name.toLowerCase() === name.toLowerCase())) {
+    return toast(`${name} is protected (highest-value Pokémon) and cannot be stolen.`);
+  }
+  const pass = document.getElementById("stPass_" + mid)?.value || "";
+  const activeUser = getUser(currentUser.id) || currentUser;
+  const pwRes = await verifyPlayerPassword(activeUser, pass);
+  if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
+
   m.stealCompleted = true;
-  m.stolenMon = stolen.name;
+  m.stealPending = true;
+  m.stealDelivered = false;
+  m.stealReturned = false;
+  m.stolenMon = name;
+  m.stealFrom = oppId;
+  m.stealTo = currentUser.id;
+  m.deliverWeek = m.week + 1;
+  m.returnWeek = m.week + 2;
   saveState(toast);
-  toast(`Stole ${stolen.name}! Synced.`);
+  toast(`🗡️ Selected ${name} to steal! It will arrive on your roster when Week ${m.deliverWeek} starts and return when Week ${m.returnWeek} starts.`);
   renderTabs();
 }
 
@@ -834,8 +1237,8 @@ function doSteal(mid, oppId) {
 Object.assign(window, {
   setAuthMode, handleRegister, handleLogin, logout, switchTab,
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
-  rollBattleGroups, generateSeason, setMatchWinner, reportMyMatch,
-  generatePlayoffs, setPlayoffWinner, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminSetUserRole, adminConvertUnassignedToSpectators, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
+  rollBattleGroups, generateSeason, startBattleWeek, adminCreateWeek, adminStartWeek, setMatchWinner, reportMyMatch, reportBo3Game, protectHighestMon, setMatchesGroupFilter, setMatchesWeekFilter,
+  generatePlayoffs, adminStartPlayoffStage, setPlayoffWinner, reportPlayoffBo3Game, doPlayoffSeed1Steal, doPlayoffMatchSteal, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminSetUserRole, adminConvertUnassignedToSpectators, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
   openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, resetMyPassword,
   sendCustomDiscordPing, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue, togglePauseDraft
 });

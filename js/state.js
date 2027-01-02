@@ -22,8 +22,8 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=51";
-import { POKEMON_POOL } from "./pokemon.js?v=51";
+} from "./config.js?v=53";
+import { POKEMON_POOL } from "./pokemon.js?v=53";
 
 export function defaultState() {
   return {
@@ -42,7 +42,11 @@ export function defaultState() {
     draftRolled: false,
     ordersRolled: false,
     battleRolled: false,
+    seasonStarted: false,
     currentWeek: 0,
+    createdWeeks: [],
+    startedWeeks: [],
+    roundRobinPlan: {},
     matchups: [],
     playoffs: null,
     blockedUids: [],
@@ -365,6 +369,32 @@ export function getGlobalLeaderboard() {
     if (mb.roster.length !== ma.roster.length) return mb.roster.length - ma.roster.length;
     return a.username.localeCompare(b.username);
   });
+}
+
+
+export function getStealableRosterInfo(loserId, protectedMonName = null) {
+  const m = getMeta(loserId);
+  const roster = Array.isArray(m.roster) ? m.roster : [];
+  // Only own Pokémon (not currently temporarily borrowed from someone else) can be stolen
+  const ownMons = roster.filter(r => r && r.name && !r.borrowedFrom);
+  if (!ownMons.length) {
+    return { ownMons: [], maxPts: 0, topMons: [], needsProtect: false, activeProtected: null, stealableMons: [] };
+  }
+  const maxPts = Math.max(...ownMons.map(r => Number(r.points) || 0));
+  const topMons = ownMons.filter(r => (Number(r.points) || 0) === maxPts);
+  if (topMons.length === 1) {
+    const activeProtected = topMons[0].name;
+    const stealableMons = ownMons.filter(r => r.name.toLowerCase() !== activeProtected.toLowerCase());
+    return { ownMons, maxPts, topMons, needsProtect: false, activeProtected, stealableMons };
+  }
+  // 2 or more tied highest-value Pokémon: loser may protect ONLY ONE of them
+  const protLower = protectedMonName ? String(protectedMonName).trim().toLowerCase() : "";
+  const validProt = protLower ? topMons.find(r => r.name.toLowerCase() === protLower) : null;
+  if (validProt) {
+    const stealableMons = ownMons.filter(r => r.name.toLowerCase() !== validProt.name.toLowerCase());
+    return { ownMons, maxPts, topMons, needsProtect: false, activeProtected: validProt.name, stealableMons };
+  }
+  return { ownMons, maxPts, topMons, needsProtect: true, activeProtected: null, stealableMons: [] };
 }
 
 export async function verifyAdminPassword(password) {
