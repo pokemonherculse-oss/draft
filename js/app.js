@@ -12,15 +12,15 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=59";
-import { POKEMON_POOL, POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug, TRAINER_AVATARS, getTrainerAvatarId, resolveAvatarInfo, trainerAvatarImg, monTierClass, getPokemonSpriteUrls } from "./pokemon.js?v=59";
+} from "./config.js?v=61";
+import { POKEMON_POOL, POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug, TRAINER_AVATARS, getTrainerAvatarId, resolveAvatarInfo, trainerAvatarImg, monTierClass, getPokemonSpriteUrls } from "./pokemon.js?v=61";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getSpectators, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings, getStealableRosterInfo, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, mutatePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
-} from "./state.js?v=59";
+} from "./state.js?v=61";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, setLeaderboardSection, setLeaderboardGroupFilter, viewWeeks, setMatchesGroupFilter, setMatchesWeekFilter,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
@@ -29,7 +29,7 @@ import {
   toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
   setAdminTradeHistFilter, onAdminTradeHistSearch,
   getAdminTradeShownCompletedIds, getAdminTradeSelectedIds, clearAdminTradeSelection
-} from "./ui.js?v=59";
+} from "./ui.js?v=61";
 
 let currentUser = null;
 let currentTab = "";
@@ -733,15 +733,14 @@ async function reportBo3Game(mid, gameIdx, outcome) {
   const m = state.matchups.find(x => x.id === mid);
   if (!m) return toast("Match not found.");
   if (m.winner) return toast("This match is already completed.");
-  if (!state.startedWeeks.includes(m.week) && !(state.seasonStarted && m.week <= state.currentWeek)) {
-    return toast(`Week ${m.week} has not started yet. Wait for Admin to click Start Week ${m.week}.`);
+  const wk = Number(m.week);
+  const startedNums = (state.startedWeeks || []).map(Number);
+  if (!startedNums.includes(wk) && !(state.seasonStarted && wk <= Number(state.currentWeek || 0))) {
+    return toast(`Week ${wk} has not started yet. Wait for Admin to click Start Week ${wk}.`);
   }
   if (m.p1 !== currentUser.id && m.p2 !== currentUser.id) return toast("This is not your match.");
-  const pass = document.getElementById("repPass_" + mid)?.value || "";
-  const activeUser = getUser(currentUser.id) || currentUser;
-  const pwRes = await verifyPlayerPassword(activeUser, pass);
-  if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
 
+  const activeUser = getUser(currentUser.id) || currentUser;
   if (!Array.isArray(m.games) || m.games.length !== 3) m.games = [null, null, null];
   const oppId = m.p1 === currentUser.id ? m.p2 : m.p1;
   const roundWinner = outcome === "win" ? currentUser.id : oppId;
@@ -754,15 +753,16 @@ async function reportBo3Game(mid, gameIdx, outcome) {
     const wScore = Math.max(p1Wins, p2Wins);
     const lScore = Math.min(p1Wins, p2Wins);
     _finalizeMatchWinner(m, wid, `${wScore}-${lScore}`, activeUser.username, false);
-    saveState(toast);
+    renderTabs();
+    await saveState(toast);
     toast(wid === currentUser.id
       ? `Match Won (${wScore}-${lScore} Bo3)! ${m.needsLoserProtect ? "Waiting for opponent to protect 1 tied highest-value mon." : "Select 1 Pokémon to steal!"}`
       : `Match Lost (${wScore}-${lScore} Bo3). ${m.needsLoserProtect ? "You have tied highest-value mons — click Protect to save 1!" : ""}`);
   } else {
-    saveState(toast);
+    renderTabs();
+    await saveState(toast);
     toast(`Round ${gameIdx + 1} recorded! Score: ${p1Wins}-${p2Wins}`);
   }
-  renderTabs();
 }
 
 async function reportMyMatch(mid, outcome) {
@@ -885,10 +885,7 @@ async function reportPlayoffBo3Game(stage, mid, gameIdx, outcome) {
   const match = stage === "final" ? po.final : (po[stage] || []).find(x => x.id === mid);
   if (!match || match.winner || !match.p1 || !match.p2) return toast("Match is not ready or already finished.");
   if (match.p1 !== currentUser.id && match.p2 !== currentUser.id) return toast("This is not your playoff match.");
-  const pass = document.getElementById("repPass_" + mid)?.value || "";
   const activeUser = getUser(currentUser.id) || currentUser;
-  const pwRes = await verifyPlayerPassword(activeUser, pass);
-  if (!pwRes.ok) return toast(pwRes.error || "Incorrect password.");
 
   if (!Array.isArray(match.games) || match.games.length !== 3) match.games = [null, null, null];
   const oppId = match.p1 === currentUser.id ? match.p2 : match.p1;
@@ -1095,7 +1092,7 @@ function _renderAvatarPickerBody() {
       </div>
     </div>
     <div class="avatar-tabs">
-      <button type="button" class="btn btn-sm ${_avatarPickerTab === "trainers" ? "btn-primary" : "btn-secondary"}" onclick="setAvatarPickerTab('trainers')">🎭 Trainers (48)</button>
+      <button type="button" class="btn btn-sm ${_avatarPickerTab === "trainers" ? "btn-primary" : "btn-secondary"}" onclick="setAvatarPickerTab('trainers')">🎭 Trainers (${TRAINER_AVATARS.length})</button>
       <button type="button" class="btn btn-sm ${_avatarPickerTab === "pokemon" ? "btn-primary" : "btn-secondary"}" onclick="setAvatarPickerTab('pokemon')">⚡ Any Pokémon (3D)</button>
       <button type="button" class="btn btn-sm ${_avatarPickerTab === "custom" ? "btn-purple" : "btn-secondary"}" onclick="setAvatarPickerTab('custom')">🌐 Custom URL / ID</button>
     </div>

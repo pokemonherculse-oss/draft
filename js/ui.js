@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=59";
-import { POKEMON_POOL, renderTypes, spriteImg, trainerAvatarImg, monTierClass } from "./pokemon.js?v=59";
-import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getStealableRosterInfo, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=59";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=61";
+import { POKEMON_POOL, renderTypes, spriteImg, trainerAvatarImg, monTierClass } from "./pokemon.js?v=61";
+import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getStealableRosterInfo, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=61";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -773,7 +773,7 @@ function _renderBo3AndStealCard(m, currentUser, isPlayoff = false, stage = null)
   const oppWins = gs.filter(x => x === oppId).length;
   const stageOpen = isPlayoff
     ? (!state.playoffs?.stagesOpen || !!state.playoffs.stagesOpen[stage])
-    : ((Array.isArray(state.startedWeeks) && state.startedWeeks.includes(m.week)) || (state.seasonStarted && m.week <= state.currentWeek));
+    : ((Array.isArray(state.startedWeeks) && state.startedWeeks.map(Number).includes(Number(m.week))) || (state.seasonStarted && Number(m.week) <= Number(state.currentWeek || 0)));
   const canReport = !m.winner && stageOpen && !!oppId;
 
   const loserId = m.winner ? (m.p1 === m.winner ? m.p2 : m.p1) : null;
@@ -848,8 +848,8 @@ function _renderBo3AndStealCard(m, currentUser, isPlayoff = false, stage = null)
     ${canReport ? `
       <div class="report-box" style="flex-direction:column;align-items:stretch;gap:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-          <div style="font-size:0.78rem;font-weight:700;color:var(--cyan);text-transform:uppercase;">Best of 3 — Click Win or Lose per Round (First to 2 Wins!)</div>
-          <input id="repPass_${m.id}" type="password" placeholder="Enter your password first" style="max-width:240px;padding:7px 10px;" />
+          <div style="font-size:0.78rem;font-weight:700;color:var(--cyan);text-transform:uppercase;">Best of 3 — Click Win or Lose for Each Round (First to 2 Wins!)</div>
+          <span class="badge b-green">1-Click Reporting</span>
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
           ${[0, 1, 2].map(idx => {
