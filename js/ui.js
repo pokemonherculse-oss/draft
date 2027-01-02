@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=53";
-import { POKEMON_POOL, renderTypes, spriteImg } from "./pokemon.js?v=53";
-import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getStealableRosterInfo, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=53";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=55";
+import { POKEMON_POOL, renderTypes, spriteImg, trainerAvatarImg } from "./pokemon.js?v=55";
+import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getStealableRosterInfo, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=55";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -249,31 +249,115 @@ export function viewDraftBoards(el, currentUser) {
       ${turn && turnUser?`<div class="timer-banner"><div><div class="card-sub">Round ${turn.round} • On the clock</div><div style="font-size:1.2rem;font-weight:800;">${turnUser.username}</div></div><div class="timer-clock" ${g.draftPaused?'':`data-deadline="${g.deadline}"`}>${g.draftPaused?'PAUSED ' + fmtTime(g.pausedRemainingMs||0):fmtTime(g.deadline-Date.now())}</div></div>`:""}
       <div class="table-wrap"><table><thead><tr><th>#</th><th>Player</th><th>Pts</th><th>Drafted</th>${isAdmin?'<th>Remove</th>':''}</tr></thead><tbody>${validOrder.map((pid,i)=>{
         const u = getUser(pid), m = getMeta(pid), act = turn && turn.playerId === pid;
-        return `<tr class="${act?'row-active':''}"><td><strong>${i+1}</strong></td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${pid}')">${u.username}</button> ${act?'<span class="badge b-amber"><span class="live-dot"></span> TURN</span>':''}${(m.missedPicks||0)>0 && canPlayerDraftMore(g.id, pid, poolMinCost)?` <span class="badge b-purple">${m.missedPicks} skipped</span>`:''}</td><td class="mono">${m.pointsSpent}/100</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;">${m.roster.map(r=>`<span class="mon-pill" title="${r.name}">${isAdmin ? `${r.name} ` : spriteImg(r.name,"sprite-sm")}${r.points}p</span>`).join("")||'-'}</div></td>${isAdmin?`<td style="display:flex;gap:6px;"><button class="btn btn-sm" onclick="adminPingUser('${pid}')">Ping</button><button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${pid}')">Remove</button></td>`:''}</tr>`;
+        return `<tr class="${act?'row-active':''}"><td><strong>${i+1}</strong></td><td><button class="btn btn-secondary btn-sm player-pill-btn" onclick="openRosterModal('${pid}')">${trainerAvatarImg(u, "trainer-xs")}<span>${u.username}</span></button> ${act?'<span class="badge b-amber"><span class="live-dot"></span> TURN</span>':''}${(m.missedPicks||0)>0 && canPlayerDraftMore(g.id, pid, poolMinCost)?` <span class="badge b-purple">${m.missedPicks} skipped</span>`:''}</td><td class="mono">${m.pointsSpent}/100</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;">${m.roster.map(r=>`<span class="mon-pill" title="${r.name}">${isAdmin ? `${r.name} ` : spriteImg(r.name,"sprite-sm")}${r.points}p</span>`).join("")||'-'}</div></td>${isAdmin?`<td style="display:flex;gap:6px;"><button class="btn btn-sm" onclick="adminPingUser('${pid}')">Ping</button><button class="btn btn-danger btn-sm" onclick="adminRemoveFromDraft('${pid}')">Remove</button></td>`:''}</tr>`;
       }).join("") || `<tr><td colspan="${isAdmin?5:4}" style="text-align:center;color:var(--text-dim);padding:20px;">No players in this draft pool yet.</td></tr>`}</tbody></table></div>
     </div>`;
   }).join("")}</div>`;
 }
 
-export function viewLeaderboards(el, currentUser) {
-  const global = getGlobalLeaderboard();
-  el.innerHTML = `
-    <div class="card">
-      <div class="card-header"><div><h2>Global Leaderboard (All 32 Players)</h2><div class="card-sub">Click any player name to inspect their 12-slot roster.</div></div><span class="badge b-blue">${global.length} Players</span></div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Rank</th><th>Player</th><th>Group</th><th>W</th><th>L</th><th>Roster</th><th>Budget</th></tr></thead>
-        <tbody>${global.map((p,i)=>{
-          const m = getMeta(p.id), bg = m.battleGroupId ? state.battleGroups.find(x=>x.id===m.battleGroupId).name : "-";
-          return `<tr class="${p.id===currentUser.id?'row-active':''}"><td><strong>#${i+1}</strong></td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${p.id}')">${p.username}</button></td><td><span class="badge b-purple">${bg}</span></td><td class="mono">${m.wins}</td><td class="mono">${m.losses}</td><td>${m.roster.length}/12</td><td class="mono">${m.pointsSpent}/100</td></tr>`;
-        }).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--text-dim);padding:20px;">No players registered yet.</td></tr>`}</tbody>
-      </table></div>
-    </div>
-    ${state.battleRolled ? `<div class="grid-2">${state.battleGroups.map(bg=>`<div class="card"><div class="card-header"><h2>${bg.name} Standings</h2><span class="badge b-green">Top 3 → Playoffs</span></div><div class="table-wrap"><table><thead><tr><th>Rank</th><th>Player</th><th>W</th><th>L</th><th>Seed</th></tr></thead><tbody>${getGroupStandings(bg.id).map((pid,i)=>{
-      const m = getMeta(pid);
-      return `<tr class="${i===0?'row-top1':i<3?'row-top3':''}"><td><strong>#${i+1}</strong></td><td><button class="btn btn-secondary btn-sm" onclick="openRosterModal('${pid}')">${getUser(pid).username}</button></td><td class="mono">${m.wins}</td><td class="mono">${m.losses}</td><td>${i===0?'<span class="badge b-amber">#1 BYE → QF</span>':i<3?`<span class="badge b-green">#${i+1} PLAY-IN</span>`:'-'}</td></tr>`;
-    }).join("")}</tbody></table></div></div>`).join("")}</div>` : `<div class="card"><div class="card-sub">Battle Groups (8×4) have not been rolled yet.</div></div>`}`;
+let _lbSection = "auto"; // "auto" | "groups" | "global"
+
+export function setLeaderboardSection(sec) {
+  _lbSection = sec || "groups";
+  const el = document.getElementById("tabBody");
+  if (el && window._lastLbUser) {
+    viewLeaderboards(el, window._lastLbUser);
+  }
 }
 
+export function viewLeaderboards(el, currentUser) {
+  window._lastLbUser = currentUser;
+  const global = getGlobalLeaderboard();
+  const anyPlayedGlobal = global.some(p => {
+    const m = getMeta(p.id);
+    return (m.wins || 0) > 0 || (m.losses || 0) > 0;
+  });
+
+  // Default to Battle Groups once rolled, otherwise Global Leaderboard
+  const activeSec = _lbSection === "auto" ? (state.battleRolled ? "groups" : "global") : _lbSection;
+
+  const switcher = `
+    <div class="card" style="padding:14px 20px;margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button class="btn ${activeSec === "groups" ? "btn-primary" : "btn-secondary"}" onclick="setLeaderboardSection('groups')">⚔️ Battle Groups (4 × 8)</button>
+          <button class="btn ${activeSec === "global" ? "btn-primary" : "btn-secondary"}" onclick="setLeaderboardSection('global')">🏆 Global Leaderboard (All ${global.length})</button>
+        </div>
+        <span class="badge ${anyPlayedGlobal ? "b-green" : "b-blue"}">${anyPlayedGlobal ? "Live Standings" : "Season Pending • 0 Matches Played"}</span>
+      </div>
+    </div>`;
+
+  const groupsHtml = state.battleRolled
+    ? `<div class="grid-2">${state.battleGroups.map(bg => {
+        const standings = getGroupStandings(bg.id);
+        const groupHasPlayed = standings.some(pid => {
+          const mm = getMeta(pid);
+          return (mm.wins || 0) > 0 || (mm.losses || 0) > 0;
+        });
+        return `<div class="card">
+          <div class="card-header">
+            <div>
+              <h2>${bg.name} Standings</h2>
+              <div class="card-sub">${groupHasPlayed ? "Top 3 advance to Playoffs (#1 Bye to QF, #2 vs #3 Play-In)." : "Standings & Top 3 seeds unlock once Round 1 results are reported."}</div>
+            </div>
+            <span class="badge ${groupHasPlayed ? "b-green" : "b-blue"}">${groupHasPlayed ? "Top 3 → Playoffs" : "R1 Not Started"}</span>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Rank</th><th>Player</th><th>W</th><th>L</th><th>Seed</th></tr></thead>
+            <tbody>${standings.map((pid, i) => {
+              const u = getUser(pid);
+              const m = getMeta(pid);
+              const isMe = currentUser && pid === currentUser.id;
+              const rowCls = groupHasPlayed
+                ? (i === 0 ? "row-top1" : i < 3 ? "row-top3" : (isMe ? "row-active" : ""))
+                : (isMe ? "row-active" : "");
+              const rankCell = groupHasPlayed ? `<strong>#${i + 1}</strong>` : `<span style="color:var(--text-dim);">—</span>`;
+              const seedCell = groupHasPlayed
+                ? (i === 0 ? `<span class="badge b-amber">#1 BYE → QF</span>` : i < 3 ? `<span class="badge b-green">#${i + 1} PLAY-IN</span>` : "-")
+                : `<span class="badge b-blue" style="opacity:0.65;">Pending</span>`;
+              return `<tr class="${rowCls}">
+                <td>${rankCell}</td>
+                <td><button class="btn btn-secondary btn-sm player-pill-btn" onclick="openRosterModal('${pid}')">${trainerAvatarImg(u, "trainer-xs")}<span>${u ? u.username : "Player"}</span></button></td>
+                <td class="mono">${m.wins || 0}</td>
+                <td class="mono">${m.losses || 0}</td>
+                <td>${seedCell}</td>
+              </tr>`;
+            }).join("")}</tbody>
+          </table></div>
+        </div>`;
+      }).join("")}</div>`
+    : `<div class="card"><div class="card-sub">Battle Groups (Pool A: 8+8 &amp; Pool B: 8+8) have not been created yet.</div></div>`;
+
+  const globalHtml = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Global Leaderboard (All ${global.length} Players)</h2>
+          <div class="card-sub">${anyPlayedGlobal ? "Click any player to inspect their 12-slot roster." : "Rankings will activate once matches are completed. Click any player to inspect their roster."}</div>
+        </div>
+        <span class="badge b-blue">${global.length} Players</span>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Rank</th><th>Player</th><th>Group</th><th>W</th><th>L</th><th>Roster</th><th>Budget</th></tr></thead>
+        <tbody>${global.map((p, i) => {
+          const m = getMeta(p.id);
+          const bgObj = m.battleGroupId ? state.battleGroups.find(x => x.id === m.battleGroupId) : null;
+          const bg = bgObj ? bgObj.name : "-";
+          return `<tr class="${currentUser && p.id === currentUser.id ? 'row-active' : ''}">
+            <td>${anyPlayedGlobal ? `<strong>#${i + 1}</strong>` : `<span style="color:var(--text-dim);">—</span>`}</td>
+            <td><button class="btn btn-secondary btn-sm player-pill-btn" onclick="openRosterModal('${p.id}')">${trainerAvatarImg(p, "trainer-xs")}<span>${p.username}</span></button></td>
+            <td><span class="badge b-purple">${bg}</span></td>
+            <td class="mono">${m.wins || 0}</td>
+            <td class="mono">${m.losses || 0}</td>
+            <td>${m.roster.length}/12</td>
+            <td class="mono">${m.pointsSpent}/100</td>
+          </tr>`;
+        }).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--text-dim);padding:20px;">No players registered yet.</td></tr>`}</tbody>
+      </table></div>
+    </div>`;
+
+  el.innerHTML = switcher + (activeSec === "groups" ? groupsHtml : globalHtml);
+}
 
 let _matchesGroupFilter = "mine"; // "mine" | "all" | "1" | "2" | "3" | "4"
 let _matchesWeekFilter = "all";   // "all" | "1".."7"
@@ -433,7 +517,7 @@ export function viewPlayoffs(el, currentUser) {
     }
     return `<div class="mindmap-node ${s.completed ? "done" : "active"}">
       <div style="font-size:0.72rem;color:var(--cyan);font-weight:700;text-transform:uppercase;">${s.groupName} • #1 Seed</div>
-      <div style="font-size:1rem;font-weight:800;margin:4px 0;">👑 ${s1User ? s1User.username : "TBD"}</div>
+      <div style="display:flex;align-items:center;gap:10px;margin:6px 0;">${s1User ? trainerAvatarImg(s1User, "trainer-md") : ""}<div style="font-size:1rem;font-weight:800;">👑 ${s1User ? s1User.username : "TBD"}</div></div>
       ${s.completed
         ? `<div class="badge b-green" style="margin-top:4px;">🗡️ Perm Stole ${s.stolenMon} (from ${s.stolenFromName})</div>`
         : canAct
@@ -450,7 +534,7 @@ export function viewPlayoffs(el, currentUser) {
   }).join("");
 
   el.innerHTML = `
-    ${po.champion ? `<div class="card" style="text-align:center;border-color:rgba(245,158,11,0.65);background:linear-gradient(135deg,rgba(245,158,11,0.2),rgba(10,15,28,0.95));"><span class="badge b-amber">Season 1 League Champion</span><h2 style="font-size:2rem;margin-top:8px;">🏆 ${getUser(po.champion)?.username || "Champion"}</h2></div>` : ""}
+    ${po.champion ? `<div class="card" style="text-align:center;border-color:rgba(245,158,11,0.65);background:linear-gradient(135deg,rgba(245,158,11,0.2),rgba(10,15,28,0.95));"><span class="badge b-amber">Season 1 League Champion</span><div style="display:flex;justify-content:center;align-items:center;gap:14px;margin-top:10px;">${trainerAvatarImg(getUser(po.champion), "trainer-lg")}<h2 style="font-size:2rem;margin:0;">🏆 ${getUser(po.champion)?.username || "Champion"}</h2></div></div>` : ""}
 
     <div class="card">
       <div class="card-header">
@@ -588,7 +672,7 @@ export function viewPlayerDraft(el, currentUser) {
 
 export function viewPlayerRoster(el, currentUser) {
   const m = getMeta(currentUser.id);
-  el.innerHTML = `<div class="card"><div class="card-header"><div><h2>My 12-Slot Roster</h2><div class="card-sub">Draft 8–10 Pokémon (max 100 pts). Extra slots hold stolen Pokémon.</div></div><span class="badge b-blue mono">${m.pointsSpent} / 100 PTS</span></div><div class="roster-grid">${Array.from({length:ROSTER_SLOTS},(_,i)=>m.roster[i]?`<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span>${m.roster[i].borrowedFrom ? `<span class="badge b-purple" style="margin-top:4px;font-size:0.65rem;">Borrowed • Ret W${m.roster[i].returnWeek}</span>` : (m.roster[i].permanentStealFrom ? `<span class="badge b-amber" style="margin-top:4px;font-size:0.65rem;">Perm Steal</span>` : "")}<div style="margin-top:8px;">${renderTypes(m.roster[i].types)}</div></div>`:`<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`).join("")}</div></div>
+  el.innerHTML = `<div class="card"><div class="card-header"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">${trainerAvatarImg(getUser(currentUser.id) || currentUser, "trainer-lg")}<div><h2>${currentUser.username}'s 12-Slot Roster</h2><div class="card-sub">Draft 8–10 Pokémon (max 100 pts). Extra slots hold stolen Pokémon.</div></div></div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><button class="btn btn-purple btn-sm" onclick="openAvatarPickerModal()">🎭 Change Trainer Sprite</button><span class="badge b-blue mono">${m.pointsSpent} / 100 PTS</span></div></div><div class="roster-grid">${Array.from({length:ROSTER_SLOTS},(_,i)=>m.roster[i]?`<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span>${m.roster[i].borrowedFrom ? `<span class="badge b-purple" style="margin-top:4px;font-size:0.65rem;">Borrowed • Ret W${m.roster[i].returnWeek}</span>` : (m.roster[i].permanentStealFrom ? `<span class="badge b-amber" style="margin-top:4px;font-size:0.65rem;">Perm Steal</span>` : "")}<div style="margin-top:8px;">${renderTypes(m.roster[i].types)}</div></div>`:`<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`).join("")}</div></div>
   <div class="card" style="margin-top:18px;">
     <div class="card-header">
       <div>
@@ -633,13 +717,30 @@ function _renderBo3AndStealCard(m, currentUser, isPlayoff = false, stage = null)
     : `${bg ? bg.name : ""} • Best of 3 (Bo3) • Series: ${myWins}–${oppWins}`;
 
   return `<div class="card" style="${canReport ? 'border-color:rgba(16,185,129,0.55);' : ''}">
-    <div class="card-header">
-      <div>
-        <h2>${titleTxt}</h2>
-        <div class="card-sub">${subTxt}</div>
+    <div class="vs-arena">
+      <div class="vs-side">
+        ${trainerAvatarImg(getUser(currentUser.id) || currentUser, "trainer-lg")}
+        <div>
+          <div class="vs-tag">YOU</div>
+          <div class="vs-name">${currentUser.username}</div>
+          <div class="vs-score mono">${myWins}</div>
+        </div>
       </div>
-      <span class="badge ${!m.winner ? (canReport ? 'b-green' : 'b-blue') : (won ? 'b-green' : 'b-red')}">${!m.winner ? (canReport ? `LIVE • ${myWins}-${oppWins}` : 'UPCOMING') : (won ? `VICTORY (${m.score || '2-0'})` : `DEFEAT (${m.score || '2-0'})`)}</span>
+      <div class="vs-center">
+        <div class="vs-emblem display-font">VS</div>
+        <span class="badge ${!m.winner ? (canReport ? 'b-green' : 'b-blue') : (won ? 'b-green' : 'b-red')}">${!m.winner ? (canReport ? `LIVE • Bo3` : 'UPCOMING') : (won ? `VICTORY (${m.score || '2-0'})` : `DEFEAT (${m.score || '2-0'})`)}</span>
+        <div class="card-sub" style="font-size:0.74rem;margin-top:4px;">${titleTxt}</div>
+      </div>
+      <div class="vs-side vs-side-right">
+        <div style="text-align:right;">
+          <div class="vs-tag">OPPONENT</div>
+          <div class="vs-name">${opp ? opp.username : "TBD"}</div>
+          <div class="vs-score mono">${oppWins}</div>
+        </div>
+        ${opp ? trainerAvatarImg(opp, "trainer-lg") : `<span class="trainer-avatar trainer-lg">?</span>`}
+      </div>
     </div>
+    <div class="card-sub" style="margin-bottom:10px;">${subTxt}</div>
 
     ${opp ? `<div style="margin-bottom:12px;">
       <div style="font-size:0.74rem;color:var(--text-dim);text-transform:uppercase;font-weight:700;margin-bottom:6px;">${opp.username}'s Roster ${oppPreviewInfo && oppPreviewInfo.activeProtected ? `• 🛡️ Protected: ${oppPreviewInfo.activeProtected} (${oppPreviewInfo.maxPts}p)` : (oppPreviewInfo && oppPreviewInfo.topMons.length >= 2 ? `• 🛡️ ${oppPreviewInfo.topMons.length} Tied Highest (${oppPreviewInfo.maxPts}p — Loser Protects 1)` : "")}</div>
@@ -797,7 +898,7 @@ export function viewAllPlayerNames(el) {
           const gid = getMeta(p.id).draftGroupId;
           const tag = gid ? (gid === 1 ? "Pool A" : "Pool B") : "Unassigned";
           return `<div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.2);text-align:center;">
-            <div style="font-weight:700;font-size:0.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${p.username}</div>
+            <div style="display:flex;justify-content:center;margin-bottom:6px;">${trainerAvatarImg(p, "trainer-md")}</div><div style="font-weight:700;font-size:0.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${p.username}</div>
             <div style="margin-top:6px;display:flex;justify-content:center;gap:6px;align-items:center;flex-wrap:wrap;">
               <span class="badge ${gid ? "b-blue" : "b-amber"}" style="font-size:0.7rem;">${tag}</span>
               ${!gid ? `<button class="btn btn-purple btn-sm" style="padding:2px 8px;font-size:0.7rem;" onclick="adminSetUserRole('${p.id}', 'spectator')">Make Spectator</button>` : ""}
@@ -816,7 +917,7 @@ export function viewAllPlayerNames(el) {
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;">
         ${specs.map(s => `<div style="padding:10px 12px;border-radius:10px;background:rgba(88,28,135,0.22);border:1px solid rgba(168,85,247,0.35);text-align:center;">
-          <div style="font-weight:700;font-size:0.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${s.username}</div>
+          <div style="display:flex;justify-content:center;margin-bottom:6px;">${trainerAvatarImg(s, "trainer-md")}</div><div style="font-weight:700;font-size:0.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${s.username}</div>
           <div style="margin-top:6px;display:flex;justify-content:center;gap:6px;align-items:center;">
             <span class="badge b-purple" style="font-size:0.7rem;">Spectator</span>
             <button class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:0.7rem;" onclick="adminSetUserRole('${s.id}', 'player')">Make Player</button>

@@ -12,24 +12,24 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=53";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug } from "./pokemon.js?v=53";
+} from "./config.js?v=55";
+import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug, TRAINER_AVATARS, getTrainerAvatarId, trainerAvatarImg } from "./pokemon.js?v=55";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getSpectators, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings, getStealableRosterInfo, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, mutatePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
-} from "./state.js?v=53";
+} from "./state.js?v=55";
 import {
-  viewAdmin, viewDraftBoards, viewLeaderboards, viewWeeks, setMatchesGroupFilter, setMatchesWeekFilter,
+  viewAdmin, viewDraftBoards, viewLeaderboards, setLeaderboardSection, viewWeeks, setLeaderboardSection, setMatchesGroupFilter, setMatchesWeekFilter,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
   viewPool, renderPoolRows, viewAllPlayerNames, viewDiscordPings, viewPlayersPicks, setPlayersPicksFilter, onPlayersPicksSearch, viewTrades, setFreeAgentFilter, onFreeAgentSearch, renderFreeAgentRows,
   setAdminTradeStatusFilter, setAdminTradePoolFilter, onAdminTradeSearch,
   toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
   setAdminTradeHistFilter, onAdminTradeHistSearch,
   getAdminTradeShownCompletedIds, getAdminTradeSelectedIds, clearAdminTradeSelection
-} from "./ui.js?v=53";
+} from "./ui.js?v=55";
 
 let currentUser = null;
 let currentTab = "";
@@ -133,6 +133,7 @@ function finishLogin(user, silent = false) {
   document.getElementById("authScreen").classList.add("hidden");
   document.getElementById("appScreen").classList.remove("hidden");
   document.getElementById("navUsername").textContent = user.username;
+  _syncTopbarAvatar(user);
   const rb = document.getElementById("roleBadge");
   rb.textContent = user.role.toUpperCase();
   rb.className = "badge " + (user.role === "admin" ? "b-amber" : user.role === "spectator" ? "b-purple" : "b-blue");
@@ -344,6 +345,12 @@ function switchTab(id) {
   }
   currentTab = id;
   renderTabs();
+  const tb = document.getElementById("tabBody");
+  if (tb) {
+    tb.classList.remove("tab-anim");
+    void tb.offsetWidth;
+    tb.classList.add("tab-anim");
+  }
 }
 
 async function rollDraftPools() {
@@ -550,7 +557,12 @@ async function rollBattleGroups() {
   state.roundRobinPlan = {};
   splits.forEach(bg => {
     bg.playerIds.forEach(pid => { getMeta(pid).battleGroupId = bg.id; });
-    state.roundRobinPlan[String(bg.id)] = generateRoundRobin(bg.playerIds);
+    const rrWeeks = generateRoundRobin(bg.playerIds);
+    const weekMap = {};
+    rrWeeks.forEach((pairs, idx) => {
+      weekMap[`w${idx + 1}`] = pairs.map(([p1, p2]) => ({ p1, p2 }));
+    });
+    state.roundRobinPlan[String(bg.id)] = weekMap;
   });
   state.battleRolled = true;
   state.seasonStarted = false;
@@ -574,11 +586,20 @@ async function adminCreateWeek(weekNum) {
   }
   state.battleGroups.forEach(bg => {
     const key = String(bg.id);
-    if (!Array.isArray(state.roundRobinPlan[key]) || !state.roundRobinPlan[key].length) {
-      state.roundRobinPlan[key] = generateRoundRobin(bg.playerIds);
+    let planForGroup = state.roundRobinPlan[key];
+    if (!planForGroup || Array.isArray(planForGroup) || !planForGroup[`w${w}`]) {
+      const rrWeeks = Array.isArray(planForGroup) && planForGroup.length ? planForGroup : generateRoundRobin(bg.playerIds);
+      const weekMap = {};
+      rrWeeks.forEach((ps, idx) => {
+        weekMap[`w${idx + 1}`] = (ps || []).map(pair => Array.isArray(pair) ? { p1: pair[0], p2: pair[1] } : pair);
+      });
+      state.roundRobinPlan[key] = weekMap;
+      planForGroup = weekMap;
     }
-    const pairs = state.roundRobinPlan[key][w - 1] || [];
-    pairs.forEach(([p1, p2], i) => {
+    const pairs = planForGroup[`w${w}`] || [];
+    pairs.forEach((pair, i) => {
+      const p1 = Array.isArray(pair) ? pair[0] : pair.p1;
+      const p2 = Array.isArray(pair) ? pair[1] : pair.p2;
       state.matchups.push({
         id: `w${w}_g${bg.id}_m${i}`,
         week: w,
@@ -987,9 +1008,70 @@ async function adminReset() {
   saveState(toast);
 }
 
+
+function _syncTopbarAvatar(u) {
+  const el = document.getElementById("navAvatar");
+  if (!el || !u) return;
+  const id = getTrainerAvatarId(u);
+  el.innerHTML = `<img src="https://play.pokemonshowdown.com/sprites/trainers/${id}.png" alt="${u.username}" onerror="this.onerror=null;this.src='https://play.pokemonshowdown.com/sprites/trainers/red.png';" />`;
+}
+
+function openAvatarPickerModal() {
+  if (!currentUser) return;
+  if (currentUser.role === "admin") {
+    toast("Admin uses the Champion Leon sprite!");
+    return;
+  }
+  const modal = document.getElementById("avatarModal");
+  const body = document.getElementById("avatarModalBody");
+  if (!modal || !body) return;
+  const activeUser = getUser(currentUser.id) || currentUser;
+  const curId = getTrainerAvatarId(activeUser);
+  body.innerHTML = `
+    <div style="display:flex;align-items:center;gap:14px;padding:12px 16px;border-radius:14px;background:rgba(15,23,42,0.85);border:1px solid rgba(56,189,248,0.3);margin-bottom:16px;">
+      ${trainerAvatarImg(activeUser, "trainer-lg")}
+      <div>
+        <div style="font-size:0.74rem;color:var(--cyan);text-transform:uppercase;font-weight:700;">Current Trainer Sprite</div>
+        <div style="font-size:1.1rem;font-weight:800;">${activeUser.username}</div>
+        <div class="card-sub">Click any Trainer below to equip immediately.</div>
+      </div>
+    </div>
+    <div class="avatar-grid">
+      ${TRAINER_AVATARS.map(t => `
+        <button type="button" class="avatar-tile ${t.id === curId ? "active" : ""}" onclick="selectMyAvatar('${t.id}')">
+          <img src="https://play.pokemonshowdown.com/sprites/trainers/${t.id}.png" alt="${t.label}" loading="lazy" />
+          <span>${t.label}</span>
+        </button>
+      `).join("")}
+    </div>`;
+  modal.classList.remove("hidden");
+}
+
+function closeAvatarModal() {
+  const modal = document.getElementById("avatarModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function selectMyAvatar(avatarId) {
+  if (!currentUser || currentUser.role === "admin") return;
+  if (!TRAINER_AVATARS.some(t => t.id === avatarId)) return;
+  const u = state.users.find(x => x.id === currentUser.id);
+  if (!u) return toast("Account not found.");
+  u.avatar = avatarId;
+  currentUser.avatar = avatarId;
+  _syncTopbarAvatar(u);
+  closeAvatarModal();
+  renderTabs();
+  const ok = await saveState(toast);
+  if (ok) {
+    const lbl = TRAINER_AVATARS.find(t => t.id === avatarId)?.label || avatarId;
+    toast(`🎭 Trainer sprite updated to ${lbl}!`);
+  }
+}
+
 function openRosterModal(pid) {
   const u = getUser(pid), m = getMeta(pid);
-  document.getElementById("modalTitle").textContent = `${u.username}'s Roster (${m.roster.length}/12 • ${m.pointsSpent}/100 pts)`;
+  document.getElementById("modalTitle").innerHTML = `<span style="display:inline-flex;align-items:center;gap:10px;">${trainerAvatarImg(u, "trainer-md")}<span>${u.username}'s Roster <span style="font-size:0.85rem;color:var(--text-dim);">(${m.roster.length}/12 • ${m.pointsSpent}/100 pts)</span></span></span>`;
   document.getElementById("modalBody").innerHTML = `<div class="roster-grid">${Array.from({ length: ROSTER_SLOTS }, (_, i) =>
     m.roster[i]
       ? `<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span><div style="margin-top:6px;">${renderTypes(m.roster[i].types)}</div></div>`
@@ -1237,9 +1319,9 @@ async function doSteal(mid, oppId) {
 Object.assign(window, {
   setAuthMode, handleRegister, handleLogin, logout, switchTab,
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
-  rollBattleGroups, generateSeason, startBattleWeek, adminCreateWeek, adminStartWeek, setMatchWinner, reportMyMatch, reportBo3Game, protectHighestMon, setMatchesGroupFilter, setMatchesWeekFilter,
+  rollBattleGroups, generateSeason, startBattleWeek, adminCreateWeek, adminStartWeek, setMatchWinner, reportMyMatch, reportBo3Game, protectHighestMon, setLeaderboardSection, setMatchesGroupFilter, setMatchesWeekFilter,
   generatePlayoffs, adminStartPlayoffStage, setPlayoffWinner, reportPlayoffBo3Game, doPlayoffSeed1Steal, doPlayoffMatchSteal, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminSetUserRole, adminConvertUnassignedToSpectators, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
-  openRosterModal, closeModal, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, resetMyPassword,
+  openRosterModal, closeModal, openAvatarPickerModal, closeAvatarModal, selectMyAvatar, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, resetMyPassword,
   sendCustomDiscordPing, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue, togglePauseDraft
 });
 
@@ -1260,7 +1342,7 @@ initFirebase(
     updateRegCounter();
     if (currentUser && currentUser.role !== "admin") {
       const refreshed = state.users.find(u => u.id === currentUser.id);
-      if (refreshed) currentUser = refreshed;
+      if (refreshed) { currentUser = refreshed; _syncTopbarAvatar(refreshed); }
     }
     // Passive Firestore snapshots sync UI + arm the atomic 4.5s Turn Ping Watchdog (rescues missed turn pings via Firestore transaction)
     scheduleQueueAutoDraftWatchdog();

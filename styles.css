@@ -368,3 +368,279 @@ tr.row-top3 { background: rgba(16, 185, 129, 0.07); box-shadow: inset 3px 0 0 va
 .mindmap-node { padding: 14px; border-radius: 14px; background: linear-gradient(155deg, rgba(24,35,64,0.92), rgba(10,15,28,0.96)); border: 1px solid rgba(56,189,248,0.3); box-shadow: 0 8px 24px rgba(0,0,0,0.35); }
 .mindmap-node.active { border-color: rgba(168,85,247,0.65); box-shadow: 0 0 18px rgba(168,85,247,0.2); }
 .mindmap-node.done { border-color: rgba(16,185,129,0.55); }
+
+/* =========================================================
+   NEXT-LEVEL ESPORTS UI & ANIMATIONS (v54)
+   ========================================================= */
+
+@keyframes auroraDrift {
+  0% { background-position: 0% 0%, 100% 0%, 50% 100%, 0 0, 0 0; }
+  50% { background-position: 12% 8%, 88% 12%, 42% 92%, 22px 22px, 22px 22px; }
+  100% { background-position: 0% 0%, 100% 0%, 50% 100%, 0 0, 0 0; }
+}
+
+@keyframes tabReveal {
+  from { opacity: 0; transform: translateY(12px) scale(0.992); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes cardPopIn {
+  from { opacity: 0; transform: translateY(14px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes monFloat {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50% { transform: translateY(-6px) scale(1.03); }
+}
+
+@keyframes kpiShimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+@keyframes vsPulse {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 18px rgba(56,189,248,0.45), 0 0 32px rgba(244,63,94,0.28); }
+  50% { transform: scale(1.08); box-shadow: 0 0 28px rgba(56,189,248,0.75), 0 0 46px rgba(168,85,247,0.5); }
+}
+
+@keyframes modalPop {
+  from { opacity: 0; transform: scale(0.92) translateY(14px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes toastSlide {
+  from { opacity: 0; transform: translateY(20px) scale(0.95); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes turnGlow {
+  0%, 100% { box-shadow: 0 0 24px rgba(56,189,248,0.16), inset 0 0 0 1px rgba(56,189,248,0.4); }
+  50% { box-shadow: 0 0 42px rgba(56,189,248,0.34), inset 0 0 0 1px rgba(167,139,250,0.65); }
+}
+
+.bg-fx {
+  background:
+    radial-gradient(1100px 560px at 10% -8%, rgba(56, 189, 248, 0.22), transparent 62%),
+    radial-gradient(980px 560px at 92% 10%, rgba(168, 85, 247, 0.2), transparent 62%),
+    radial-gradient(760px 460px at 50% 106%, rgba(16, 185, 129, 0.13), transparent 62%),
+    linear-gradient(rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.035) 1px, transparent 1px);
+  background-size: 120% 120%, 120% 120%, 120% 120%, 44px 44px, 44px 44px;
+  animation: auroraDrift 18s ease-in-out infinite;
+}
+
+.tab-anim { animation: tabReveal 0.32s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+.card {
+  position: relative;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.24s, box-shadow 0.24s;
+}
+.card:hover {
+  border-color: rgba(56, 189, 248, 0.28);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.48), 0 0 26px rgba(56, 189, 248, 0.07);
+}
+
+.kpi {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.22s, box-shadow 0.22s;
+}
+.kpi:hover {
+  transform: translateY(-4px);
+  border-color: rgba(56, 189, 248, 0.42);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45), 0 0 24px rgba(56, 189, 248, 0.14);
+}
+.kpi .kpi-bar > span {
+  background: linear-gradient(90deg, var(--cyan), var(--violet), #34d399, var(--cyan));
+  background-size: 220% 100%;
+  animation: kpiShimmer 3.6s linear infinite;
+  transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn {
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s, filter 0.18s;
+}
+.btn::after {
+  content: "";
+  position: absolute;
+  top: 0; left: -120%; width: 60%; height: 100%;
+  background: linear-gradient(120deg, transparent, rgba(255,255,255,0.32), transparent);
+  transform: skewX(-22deg);
+  transition: left 0.55s ease;
+  pointer-events: none;
+}
+.btn:hover:not(:disabled)::after { left: 150%; }
+.btn:active:not(:disabled) { transform: scale(0.96); }
+
+.nav-tab {
+  position: relative;
+  transition: transform 0.18s, color 0.18s, background 0.22s, box-shadow 0.22s;
+}
+.nav-tab:hover { transform: translateY(-1px); }
+
+.timer-banner {
+  animation: turnGlow 2.8s ease-in-out infinite;
+}
+
+.modal { animation: modalPop 0.26s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.toast { animation: toastSlide 0.28s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* Animated Pokémon Sprites & Holographic Roster Cards */
+.sprite {
+  image-rendering: auto;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.6));
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), filter 0.24s;
+}
+.sprite-ani {
+  max-width: 92px;
+  max-height: 92px;
+  object-fit: contain;
+}
+.roster-slot {
+  animation: cardPopIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.roster-slot::after {
+  content: "";
+  position: absolute;
+  inset: -40% -60%;
+  background: linear-gradient(115deg, transparent 38%, rgba(255,255,255,0.14) 50%, transparent 62%);
+  transform: translateX(-80%) rotate(12deg);
+  transition: transform 0.65s ease;
+  pointer-events: none;
+}
+.roster-slot:hover::after { transform: translateX(80%) rotate(12deg); }
+.roster-slot:hover {
+  transform: translateY(-7px) scale(1.02);
+  border-color: var(--cyan);
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.55), 0 0 28px rgba(56, 189, 248, 0.28);
+}
+.roster-slot .sprite-lg {
+  width: 88px;
+  height: 88px;
+  animation: monFloat 3.2s ease-in-out infinite;
+}
+.roster-slot:hover .sprite-lg {
+  animation-play-state: paused;
+  transform: scale(1.14) translateY(-4px);
+  filter: drop-shadow(0 12px 18px rgba(56, 189, 248, 0.45));
+}
+.mon-pill {
+  transition: transform 0.16s, border-color 0.16s, background 0.16s;
+}
+.mon-pill:hover {
+  transform: translateY(-2px);
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(30, 41, 72, 0.92);
+}
+
+/* Player Trainer Sprites / Avatars */
+.user-chip-interactive {
+  cursor: pointer;
+  transition: transform 0.18s, border-color 0.2s, box-shadow 0.2s;
+}
+.user-chip-interactive:hover {
+  transform: translateY(-1px);
+  border-color: var(--cyan);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.25);
+}
+
+.trainer-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: radial-gradient(circle at 30% 25%, rgba(56,189,248,0.38), rgba(15,23,42,0.95));
+  border: 2px solid rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.24);
+  transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
+}
+.trainer-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+  transform: scale(1.12);
+}
+.trainer-xs { width: 26px; height: 26px; border-width: 1.5px; }
+.trainer-sm { width: 34px; height: 34px; }
+.trainer-md { width: 48px; height: 48px; }
+.trainer-lg { width: 68px; height: 68px; border-width: 2.5px; box-shadow: 0 0 22px rgba(56, 189, 248, 0.35); }
+.trainer-avatar:hover { transform: scale(1.08); border-color: var(--violet); box-shadow: 0 0 20px rgba(167, 139, 250, 0.45); }
+
+.player-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 5px;
+  border-radius: 999px;
+}
+
+/* VS Face-Off Battle Arena Header */
+.vs-arena {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 20px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background:
+    linear-gradient(105deg, rgba(14, 165, 233, 0.16) 0%, rgba(15, 23, 42, 0.92) 48%, rgba(244, 63, 94, 0.16) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  position: relative;
+  overflow: hidden;
+}
+.vs-side { display: flex; align-items: center; gap: 14px; }
+.vs-side-right { justify-content: flex-end; }
+.vs-tag { font-size: 0.66rem; font-weight: 800; letter-spacing: 0.1em; color: var(--cyan); text-transform: uppercase; }
+.vs-side-right .vs-tag { color: #fda4af; }
+.vs-name { font-family: 'Chakra Petch', sans-serif; font-size: 1.15rem; font-weight: 700; color: #fff; }
+.vs-score { font-size: 1.5rem; font-weight: 800; color: #6ee7b7; line-height: 1.1; }
+.vs-center { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; }
+.vs-emblem {
+  width: 48px; height: 48px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 1.05rem; font-weight: 800; color: #fff;
+  background: linear-gradient(135deg, var(--cyan), var(--violet), var(--rose));
+  animation: vsPulse 2.4s ease-in-out infinite;
+}
+
+/* Trainer Avatar Picker Grid */
+.avatar-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 10px;
+  max-height: 54vh;
+  overflow-y: auto;
+  padding: 4px;
+}
+.avatar-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: var(--text);
+  cursor: pointer;
+  transition: transform 0.18s, border-color 0.2s, box-shadow 0.2s, background 0.2s;
+}
+.avatar-tile img { width: 64px; height: 64px; object-fit: contain; image-rendering: pixelated; transition: transform 0.2s; }
+.avatar-tile span { font-size: 0.74rem; font-weight: 700; text-align: center; }
+.avatar-tile:hover { transform: translateY(-3px); border-color: var(--cyan); background: rgba(30, 41, 72, 0.92); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45); }
+.avatar-tile:hover img { transform: scale(1.1); }
+.avatar-tile.active { border-color: var(--emerald); background: rgba(16, 185, 129, 0.16); box-shadow: 0 0 18px rgba(16, 185, 129, 0.35); }
+
+@media (max-width: 720px) {
+  .vs-arena { grid-template-columns: 1fr; text-align: center; }
+  .vs-side, .vs-side-right { justify-content: center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

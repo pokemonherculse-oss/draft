@@ -412,6 +412,83 @@ export function toShowdownSlug(name) {
   return lower.replace(/[^a-z0-9]/g, "");
 }
 
-export function spriteImg(name, cls = "") {
-  return `<img class="sprite ${cls}" src="https://play.pokemonshowdown.com/sprites/dex/${toShowdownSlug(name)}.png" alt="${name}" loading="lazy" onerror="this.onerror=null;this.src='https://play.pokemonshowdown.com/sprites/dex/substitute.png';" />`;
+export function spriteImg(name, cls = "", forceAnimated = false) {
+  const slug = toShowdownSlug(name);
+  const safeAlt = String(name || "Pokemon").replace(/"/g, "&quot;");
+  const useAni = forceAnimated || (typeof cls === "string" && (cls.includes("sprite-lg") || cls.includes("sprite-hero") || cls.includes("sprite-ani")));
+  if (useAni) {
+    return `<img class="sprite sprite-ani ${cls}" src="https://play.pokemonshowdown.com/sprites/ani/${slug}.gif" alt="${safeAlt}" loading="lazy" onerror="if(!this.dataset.f){this.dataset.f='1';this.src='https://play.pokemonshowdown.com/sprites/home/${slug}.png';}else if(this.dataset.f==='1'){this.dataset.f='2';this.src='https://play.pokemonshowdown.com/sprites/dex/${slug}.png';}else{this.onerror=null;this.src='https://play.pokemonshowdown.com/sprites/dex/substitute.png';}" />`;
+  }
+  return `<img class="sprite ${cls}" src="https://play.pokemonshowdown.com/sprites/home/${slug}.png" alt="${safeAlt}" loading="lazy" onerror="if(!this.dataset.f){this.dataset.f='1';this.src='https://play.pokemonshowdown.com/sprites/dex/${slug}.png';}else{this.onerror=null;this.src='https://play.pokemonshowdown.com/sprites/dex/substitute.png';}" />`;
+}
+
+export const TRAINER_AVATARS = [
+  { id: "red", label: "Red" },
+  { id: "blue", label: "Blue" },
+  { id: "cynthia", label: "Cynthia" },
+  { id: "steven", label: "Steven" },
+  { id: "lance", label: "Lance" },
+  { id: "leon", label: "Leon" },
+  { id: "diantha", label: "Diantha" },
+  { id: "iris", label: "Iris" },
+  { id: "alder", label: "Alder" },
+  { id: "wallace", label: "Wallace" },
+  { id: "n", label: "N" },
+  { id: "volo", label: "Volo" },
+  { id: "nemona", label: "Nemona" },
+  { id: "raihan", label: "Raihan" },
+  { id: "marnie", label: "Marnie" },
+  { id: "hop", label: "Hop" },
+  { id: "bede", label: "Bede" },
+  { id: "silver", label: "Silver" },
+  { id: "wally", label: "Wally" },
+  { id: "barry", label: "Barry" },
+  { id: "hugh", label: "Hugh" },
+  { id: "gladion", label: "Gladion" },
+  { id: "arven", label: "Arven" },
+  { id: "penny", label: "Penny" },
+  { id: "brendan", label: "Brendan" },
+  { id: "may", label: "May" },
+  { id: "dawn", label: "Dawn" },
+  { id: "lucas", label: "Lucas" },
+  { id: "hilbert", label: "Hilbert" },
+  { id: "hilda", label: "Hilda" },
+  { id: "serena", label: "Serena" },
+  { id: "calem", label: "Calem" },
+  { id: "victor", label: "Victor" },
+  { id: "gloria", label: "Gloria" },
+  { id: "florian", label: "Florian" },
+  { id: "juliana", label: "Juliana" },
+  { id: "sabrina", label: "Sabrina" },
+  { id: "clair", label: "Clair" },
+  { id: "skyla", label: "Skyla" },
+  { id: "elesa", label: "Elesa" },
+  { id: "giovanni", label: "Giovanni" },
+  { id: "guzma", label: "Guzma" },
+  { id: "lusamine", label: "Lusamine" },
+  { id: "caitlin", label: "Caitlin" },
+  { id: "acetrainer", label: "Ace Trainer M" },
+  { id: "acetrainerf", label: "Ace Trainer F" },
+  { id: "dragontamer", label: "Dragon Tamer" },
+  { id: "hexmaniac", label: "Hex Maniac" }
+];
+
+export function getTrainerAvatarId(userObj) {
+  if (!userObj) return "red";
+  if (typeof userObj === "object" && userObj.avatar) return userObj.avatar;
+  if (typeof userObj === "object" && userObj.role === "admin") return "leon";
+  const seed = String(typeof userObj === "string" ? userObj : (userObj.username || userObj.id || "trainer"));
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = ((hash << 5) - hash) + seed.charCodeAt(i);
+    hash |= 0;
+  }
+  return TRAINER_AVATARS[Math.abs(hash) % TRAINER_AVATARS.length].id;
+}
+
+export function trainerAvatarImg(userObj, cls = "") {
+  const id = getTrainerAvatarId(userObj);
+  const label = typeof userObj === "string" ? userObj : (userObj?.username || "Trainer");
+  const safeAlt = String(label).replace(/"/g, "&quot;");
+  return `<span class="trainer-avatar ${cls}"><img src="https://play.pokemonshowdown.com/sprites/trainers/${id}.png" alt="${safeAlt}" loading="lazy" onerror="this.onerror=null;this.src='https://play.pokemonshowdown.com/sprites/trainers/red.png';" /></span>`;
 }

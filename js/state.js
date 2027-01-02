@@ -22,8 +22,8 @@ import {
   BUDGET,
   FIRST_PICK_MS,
   LATER_PICK_MS
-} from "./config.js?v=53";
-import { POKEMON_POOL } from "./pokemon.js?v=53";
+} from "./config.js?v=55";
+import { POKEMON_POOL } from "./pokemon.js?v=55";
 
 export function defaultState() {
   return {
@@ -93,6 +93,50 @@ export function usernameToPlayerEmail(username) {
 let pendingSaves = 0;
 let lastLocalSaveTs = 0;
 
+
+function _sanitizeRoundRobinPlan(plan) {
+  if (!plan || typeof plan !== "object") return {};
+  const out = {};
+  Object.keys(plan).forEach(k => {
+    const val = plan[k];
+    if (Array.isArray(val)) {
+      // Legacy nested array: Array<Array<[p1, p2]>> -> { w1: [{p1, p2}, ...], ... }
+      const weekMap = {};
+      val.forEach((pairs, idx) => {
+        const wKey = `w${idx + 1}`;
+        weekMap[wKey] = Array.isArray(pairs)
+          ? pairs.map(pair => Array.isArray(pair) ? { p1: pair[0], p2: pair[1] } : pair)
+          : [];
+      });
+      out[String(k)] = weekMap;
+    } else if (val && typeof val === "object") {
+      const weekMap = {};
+      Object.keys(val).forEach(wk => {
+        const pairs = val[wk];
+        weekMap[wk] = Array.isArray(pairs)
+          ? pairs.map(pair => Array.isArray(pair) ? { p1: pair[0], p2: pair[1] } : pair)
+          : [];
+      });
+      out[String(k)] = weekMap;
+    }
+  });
+  return out;
+}
+
+function _stripNestedArrays(val) {
+  if (Array.isArray(val)) {
+    return val.map(item => Array.isArray(item) ? { _items: _stripNestedArrays(item) } : _stripNestedArrays(item));
+  }
+  if (val && typeof val === "object") {
+    const res = {};
+    Object.keys(val).forEach(k => {
+      if (val[k] !== undefined) res[k] = _stripNestedArrays(val[k]);
+    });
+    return res;
+  }
+  return val;
+}
+
 export async function saveState(onError, allowEmptyUsers = false) {
   if (auth && !auth.currentUser) {
     try { await signInAnonymously(auth); } catch (e) {}
@@ -110,7 +154,12 @@ export async function saveState(onError, allowEmptyUsers = false) {
     pendingSaves++;
     try {
       const cleanState = JSON.parse(serialized);
-      await setDoc(leagueDocRef, cleanState, { merge: true });
+      if (cleanState.roundRobinPlan) {
+        cleanState.roundRobinPlan = _sanitizeRoundRobinPlan(cleanState.roundRobinPlan);
+        state.roundRobinPlan = cleanState.roundRobinPlan;
+      }
+      const firestoreSafe = _stripNestedArrays(cleanState);
+      await setDoc(leagueDocRef, firestoreSafe, { merge: true });
       return true;
     } catch (err) {
       console.error("Firebase save error:", err);
