@@ -12,15 +12,15 @@ import {
   LATER_PICK_MS,
   DISCORD_WEBHOOK_POOL_1,
   DISCORD_WEBHOOK_POOL_2
-} from "./config.js?v=56";
-import { POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug, TRAINER_AVATARS, getTrainerAvatarId, trainerAvatarImg } from "./pokemon.js?v=56";
+} from "./config.js?v=58";
+import { POKEMON_POOL, POKEMON_MAP, renderTypes, spriteImg, toShowdownSlug, TRAINER_AVATARS, getTrainerAvatarId, resolveAvatarInfo, trainerAvatarImg, monTierClass, getPokemonSpriteUrls } from "./pokemon.js?v=58";
 import {
   state, defaultState, setState, saveState, initFirebase,
   loginAdminWithFirebase, verifyAdminPassword, verifyCurrentAuthUser, registerPlayerWithFirebase, loginPlayerWithFirebase, logoutFirebase,
   getPlayers, getSpectators, getUser, getMeta, shuffle, getSnakeTurn,
   getDraftedInPool, findNextEligible, pickDurationMs, fmtTime,
   generateRoundRobin, getGroupStandings, getStealableRosterInfo, claimTurnPingLock, releaseTurnPingLock, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, markLastPingKeyInFirestore, savePlayerQueue, mutatePlayerQueue, runLeagueTransaction, verifyPlayerPassword, getPlayerTradeEligibility
-} from "./state.js?v=56";
+} from "./state.js?v=58";
 import {
   viewAdmin, viewDraftBoards, viewLeaderboards, setLeaderboardSection, viewWeeks, setMatchesGroupFilter, setMatchesWeekFilter,
   viewPlayoffs, viewPlayerDraft, viewPlayerRoster, viewPlayerMatchup,
@@ -29,7 +29,7 @@ import {
   toggleAdminTradeSelect, toggleAdminTradeSelectAllShown,
   setAdminTradeHistFilter, onAdminTradeHistSearch,
   getAdminTradeShownCompletedIds, getAdminTradeSelectedIds, clearAdminTradeSelection
-} from "./ui.js?v=56";
+} from "./ui.js?v=58";
 
 let currentUser = null;
 let currentTab = "";
@@ -132,6 +132,7 @@ function finishLogin(user, silent = false) {
   saveSession(user);
   document.getElementById("authScreen").classList.add("hidden");
   document.getElementById("appScreen").classList.remove("hidden");
+  document.body.classList.toggle("player-mode", user.role !== "admin");
   document.getElementById("navUsername").textContent = user.username;
   _syncTopbarAvatar(user);
   const rb = document.getElementById("roleBadge");
@@ -211,6 +212,7 @@ async function logout() {
   currentUser = null;
   if (tickTimer) clearInterval(tickTimer);
   document.getElementById("appScreen").classList.add("hidden");
+  document.body.classList.remove("player-mode");
   document.getElementById("authScreen").classList.remove("hidden");
   document.getElementById("loginForm").reset();
   updateRegCounter();
@@ -1009,11 +1011,101 @@ async function adminReset() {
 }
 
 
+let _avatarPickerTab = "trainers"; // "trainers" | "pokemon" | "custom"
+let _avatarPickerQuery = "";
+let _avatarPickerShiny = false;
+
 function _syncTopbarAvatar(u) {
   const el = document.getElementById("navAvatar");
   if (!el || !u) return;
   const id = getTrainerAvatarId(u);
-  el.innerHTML = `<img src="https://play.pokemonshowdown.com/sprites/trainers/${id}.png" alt="${u.username}" onerror="this.onerror=null;this.src='https://play.pokemonshowdown.com/sprites/trainers/red.png';" />`;
+  const info = resolveAvatarInfo(id);
+  el.className = `trainer-avatar trainer-sm ${info.kind === "poke" ? "avatar-poke" : (info.kind === "url" ? "avatar-url" : "avatar-trainer")}`;
+  el.innerHTML = `<img src="${info.url}" data-fallbacks="${info.fallbacks}" alt="${u.username}" onerror="window._pokeSpriteFallback(this)" />`;
+}
+
+function _renderAvatarPickerBody() {
+  const body = document.getElementById("avatarModalBody");
+  if (!body || !currentUser) return;
+  const activeUser = getUser(currentUser.id) || currentUser;
+  const curId = getTrainerAvatarId(activeUser);
+  const q = (_avatarPickerQuery || "").trim().toLowerCase();
+
+  let contentHtml = "";
+  if (_avatarPickerTab === "trainers") {
+    const list = TRAINER_AVATARS.filter(t => !q || t.label.toLowerCase().includes(q) || t.id.includes(q));
+    contentHtml = `
+      <div style="margin-bottom:12px;">
+        <input id="avatarSearchInput" type="text" value="${_avatarPickerQuery.replace(/"/g, "&quot;")}" placeholder="Search trainers (e.g. Cynthia, Red, Leon, N, Marnie...)" oninput="filterAvatarPicker(this.value)" />
+      </div>
+      <div class="avatar-grid">
+        ${list.map(t => `
+          <button type="button" class="avatar-tile ${t.id === curId ? "active" : ""}" onclick="selectMyAvatar('${t.id}')">
+            <img src="https://play.pokemonshowdown.com/sprites/trainers/${t.id}.png" alt="${t.label}" loading="lazy" />
+            <span>${t.label}</span>
+          </button>
+        `).join("") || `<div class="card-sub" style="grid-column:1/-1;text-align:center;padding:20px;">No trainers matched. Try the Custom tab to use any Showdown trainer ID!</div>`}
+      </div>`;
+  } else if (_avatarPickerTab === "pokemon") {
+    const list = POKEMON_POOL.filter(p => !q || p.name.toLowerCase().includes(q)).slice(0, 72);
+    const prefix = _avatarPickerShiny ? "poke-shiny:" : "poke:";
+    const folder = _avatarPickerShiny ? "ani-shiny" : "ani";
+    const fbFolder = _avatarPickerShiny ? "home-shiny" : "home";
+    contentHtml = `
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+        <input id="avatarSearchInput" type="text" style="flex:1;min-width:200px;" value="${_avatarPickerQuery.replace(/"/g, "&quot;")}" placeholder="Search any Pokémon (e.g. Charizard, Gengar, Rayquaza, Mega Lucario...)" oninput="filterAvatarPicker(this.value)" />
+        <button type="button" class="btn btn-sm ${_avatarPickerShiny ? "btn-warning" : "btn-secondary"}" onclick="toggleAvatarShiny()">${_avatarPickerShiny ? "✨ Shiny ON" : "✨ Shiny OFF"}</button>
+      </div>
+      <div class="avatar-grid">
+        ${list.map(p => {
+          const slug = toShowdownSlug(p.name);
+          const val = prefix + slug;
+          const pUrls = getPokemonSpriteUrls(slug, true, _avatarPickerShiny);
+          return `<button type="button" class="avatar-tile ${val === curId ? "active" : ""}" onclick="selectMyAvatar('${val}')">
+            <img class="avatar-poke-preview" src="${pUrls[0]}" data-fallbacks="${pUrls.slice(1).join("|")}" alt="${p.name}" loading="lazy" onerror="window._pokeSpriteFallback(this)" />
+            <span>${p.name}</span>
+          </button>`;
+        }).join("")}
+      </div>`;
+  } else {
+    contentHtml = `
+      <div style="display:grid;gap:14px;">
+        <div style="padding:14px;border-radius:14px;background:rgba(15,23,42,0.8);border:1px solid rgba(56,189,248,0.28);">
+          <div style="font-size:0.76rem;font-weight:700;color:var(--cyan);text-transform:uppercase;margin-bottom:6px;">Option A — Any Pokémon Showdown Trainer ID or Any Pokémon Name</div>
+          <div class="card-sub" style="margin-bottom:10px;">Examples: <code>cynthia-masters</code>, <code>ash</code>, <code>red-gen1</code>, <code>poke:rayquaza-mega</code>, <code>poke-shiny:umbreon</code></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="customSpriteVal" type="text" style="flex:1;min-width:220px;" placeholder="Enter Showdown trainer ID, poke:name, or https://image-url..." />
+            <button type="button" class="btn btn-primary" onclick="applyCustomAvatar()">Equip Sprite</button>
+          </div>
+        </div>
+        <div style="padding:14px;border-radius:14px;background:rgba(15,23,42,0.8);border:1px solid rgba(168,85,247,0.3);">
+          <div style="font-size:0.76rem;font-weight:700;color:#d8b4fe;text-transform:uppercase;margin-bottom:6px;">Option B — Any Direct Image URL (PNG / GIF / WebP)</div>
+          <div class="card-sub">Paste any <code>https://...</code> image or GIF link in the box above and click <strong>Equip Sprite</strong> to use it as your custom account avatar!</div>
+        </div>
+      </div>`;
+  }
+
+  body.innerHTML = `
+    <div style="display:flex;align-items:center;gap:16px;padding:14px 18px;border-radius:16px;background:linear-gradient(135deg,rgba(14,165,233,0.14),rgba(15,23,42,0.92));border:1px solid rgba(56,189,248,0.35);margin-bottom:16px;">
+      ${trainerAvatarImg(activeUser, "trainer-xl")}
+      <div>
+        <div style="font-size:0.72rem;color:var(--cyan);text-transform:uppercase;font-weight:800;letter-spacing:0.08em;">Equipped Account Sprite</div>
+        <div style="font-size:1.25rem;font-weight:800;">${activeUser.username}</div>
+        <div class="card-sub">Use any Trainer, any 3D Animated Pokémon (Normal or Shiny), or any custom image URL!</div>
+      </div>
+    </div>
+    <div class="avatar-tabs">
+      <button type="button" class="btn btn-sm ${_avatarPickerTab === "trainers" ? "btn-primary" : "btn-secondary"}" onclick="setAvatarPickerTab('trainers')">🎭 Trainers (48)</button>
+      <button type="button" class="btn btn-sm ${_avatarPickerTab === "pokemon" ? "btn-primary" : "btn-secondary"}" onclick="setAvatarPickerTab('pokemon')">⚡ Any Pokémon (3D)</button>
+      <button type="button" class="btn btn-sm ${_avatarPickerTab === "custom" ? "btn-purple" : "btn-secondary"}" onclick="setAvatarPickerTab('custom')">🌐 Custom URL / ID</button>
+    </div>
+    ${contentHtml}`;
+
+  const inp = document.getElementById("avatarSearchInput");
+  if (inp && _avatarPickerQuery) {
+    inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+  }
 }
 
 function openAvatarPickerModal() {
@@ -1023,28 +1115,35 @@ function openAvatarPickerModal() {
     return;
   }
   const modal = document.getElementById("avatarModal");
-  const body = document.getElementById("avatarModalBody");
-  if (!modal || !body) return;
-  const activeUser = getUser(currentUser.id) || currentUser;
-  const curId = getTrainerAvatarId(activeUser);
-  body.innerHTML = `
-    <div style="display:flex;align-items:center;gap:14px;padding:12px 16px;border-radius:14px;background:rgba(15,23,42,0.85);border:1px solid rgba(56,189,248,0.3);margin-bottom:16px;">
-      ${trainerAvatarImg(activeUser, "trainer-lg")}
-      <div>
-        <div style="font-size:0.74rem;color:var(--cyan);text-transform:uppercase;font-weight:700;">Current Trainer Sprite</div>
-        <div style="font-size:1.1rem;font-weight:800;">${activeUser.username}</div>
-        <div class="card-sub">Click any Trainer below to equip immediately.</div>
-      </div>
-    </div>
-    <div class="avatar-grid">
-      ${TRAINER_AVATARS.map(t => `
-        <button type="button" class="avatar-tile ${t.id === curId ? "active" : ""}" onclick="selectMyAvatar('${t.id}')">
-          <img src="https://play.pokemonshowdown.com/sprites/trainers/${t.id}.png" alt="${t.label}" loading="lazy" />
-          <span>${t.label}</span>
-        </button>
-      `).join("")}
-    </div>`;
+  if (!modal) return;
+  _avatarPickerQuery = "";
+  _renderAvatarPickerBody();
   modal.classList.remove("hidden");
+}
+
+function setAvatarPickerTab(tab) {
+  _avatarPickerTab = tab || "trainers";
+  _avatarPickerQuery = "";
+  _renderAvatarPickerBody();
+}
+
+function filterAvatarPicker(val) {
+  _avatarPickerQuery = val || "";
+  _renderAvatarPickerBody();
+}
+
+function toggleAvatarShiny() {
+  _avatarPickerShiny = !_avatarPickerShiny;
+  _renderAvatarPickerBody();
+}
+
+function applyCustomAvatar() {
+  const raw = (document.getElementById("customSpriteVal")?.value || "").trim();
+  if (!raw) return toast("Enter a trainer ID, poke:name, or https:// image URL.");
+  if (raw.startsWith("http://") || raw.startsWith("https://")) {
+    return selectMyAvatar("url:" + raw);
+  }
+  return selectMyAvatar(raw);
 }
 
 function closeAvatarModal() {
@@ -1054,18 +1153,18 @@ function closeAvatarModal() {
 
 async function selectMyAvatar(avatarId) {
   if (!currentUser || currentUser.role === "admin") return;
-  if (!TRAINER_AVATARS.some(t => t.id === avatarId)) return;
+  const clean = String(avatarId || "").trim();
+  if (!clean) return;
   const u = state.users.find(x => x.id === currentUser.id);
   if (!u) return toast("Account not found.");
-  u.avatar = avatarId;
-  currentUser.avatar = avatarId;
+  u.avatar = clean;
+  currentUser.avatar = clean;
   _syncTopbarAvatar(u);
   closeAvatarModal();
   renderTabs();
   const ok = await saveState(toast);
   if (ok) {
-    const lbl = TRAINER_AVATARS.find(t => t.id === avatarId)?.label || avatarId;
-    toast(`🎭 Trainer sprite updated to ${lbl}!`);
+    toast("🎭 Account sprite updated!");
   }
 }
 
@@ -1074,7 +1173,7 @@ function openRosterModal(pid) {
   document.getElementById("modalTitle").innerHTML = `<span style="display:inline-flex;align-items:center;gap:10px;">${trainerAvatarImg(u, "trainer-md")}<span>${u.username}'s Roster <span style="font-size:0.85rem;color:var(--text-dim);">(${m.roster.length}/${ROSTER_SLOTS} • ${m.pointsSpent}/100 pts)</span></span></span>`;
   document.getElementById("modalBody").innerHTML = `<div class="roster-grid">${Array.from({ length: ROSTER_SLOTS }, (_, i) =>
     m.roster[i]
-      ? `<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span><div style="margin-top:6px;">${renderTypes(m.roster[i].types)}</div></div>`
+      ? `<div class="roster-slot ${monTierClass(m.roster[i].points)}"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span><div style="margin-top:6px;">${renderTypes(m.roster[i].types)}</div></div>`
       : `<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`
   ).join("")}</div>`;
   document.getElementById("rosterModal").classList.remove("hidden");
@@ -1321,7 +1420,7 @@ Object.assign(window, {
   rollDraftPools, rollDraftOrders, startDraft, skipTurn,
   rollBattleGroups, generateSeason, startBattleWeek, adminCreateWeek, adminStartWeek, setMatchWinner, reportMyMatch, reportBo3Game, protectHighestMon, setLeaderboardSection, setMatchesGroupFilter, setMatchesWeekFilter,
   generatePlayoffs, adminStartPlayoffStage, setPlayoffWinner, reportPlayoffBo3Game, doPlayoffSeed1Steal, doPlayoffMatchSteal, adminReset, adminAddPlayer, adminRemoveUser, adminRenameUser, adminChangePassword, adminSetUserRole, adminConvertUnassignedToSpectators, adminBulkAssignToDraft, adminAddSingleToDraft, adminRemoveFromDraft, adminRemoveFromPlayoff,
-  openRosterModal, closeModal, openAvatarPickerModal, closeAvatarModal, selectMyAvatar, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, resetMyPassword,
+  openRosterModal, closeModal, openAvatarPickerModal, closeAvatarModal, selectMyAvatar, setAvatarPickerTab, filterAvatarPicker, toggleAvatarShiny, applyCustomAvatar, previewPick, submitPick, doSteal, renderPoolRows, saveMyDiscordProfile, resetMyPassword,
   sendCustomDiscordPing, adminPingUser, adminSetDiscord, adminRestoreAll32, openDiscordModal, saveDiscordModal, setPlayersPicksFilter, onPlayersPicksSearch, addToQueue, moveQueueItem, removeFromQueue, pickTopFromQueue, togglePauseDraft
 });
 

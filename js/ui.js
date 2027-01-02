@@ -1,6 +1,6 @@
-import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=56";
-import { POKEMON_POOL, renderTypes, spriteImg, trainerAvatarImg } from "./pokemon.js?v=56";
-import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getStealableRosterInfo, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=56";
+import { MAX_PLAYERS, TOTAL_WEEKS, BUDGET, MAX_PICK_MONS, MIN_TRADE_MONS, MAX_PLAYER_TRADES, ROSTER_SLOTS } from "./config.js?v=58";
+import { POKEMON_POOL, renderTypes, spriteImg, trainerAvatarImg, monTierClass } from "./pokemon.js?v=58";
+import { state, getPlayers, getSpectators, getUser, getMeta, getSnakeTurn, fmtTime, getGroupStandings, getGlobalLeaderboard, getStealableRosterInfo, getDraftedInPool, canPlayerDraftMore, getPendingSkippedPlayers, getMinAvailableCost, getPlayerTradeEligibility } from "./state.js?v=58";
 
 
 function getSkippedPlayersList(poolId = null) {
@@ -573,6 +573,57 @@ export function viewPlayoffs(el, currentUser) {
     </div>`;
 }
 
+function renderPlayerHeroBanner(currentUser) {
+  const u = getUser(currentUser.id) || currentUser;
+  const m = getMeta(currentUser.id);
+  const g = m.draftGroupId ? state.draftGroups.find(x => x.id === m.draftGroupId) : null;
+  const bg = m.battleGroupId ? state.battleGroups.find(x => x.id === m.battleGroupId) : null;
+  const roster = Array.isArray(m.roster) ? m.roster : [];
+  const topShowcase = [...roster].sort((a, b) => (Number(b.points) || 0) - (Number(a.points) || 0)).slice(0, 4);
+  const budPct = Math.min(100, Math.round(((Number(m.pointsSpent) || 0) / BUDGET) * 100));
+
+  return `
+    <div class="player-hero">
+      <div class="player-hero-left">
+        <div class="hero-avatar-wrap" onclick="openAvatarPickerModal()" title="Click to change your sprite">
+          ${trainerAvatarImg(u, "trainer-xl")}
+          <span class="hero-avatar-edit">🎭</span>
+        </div>
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            <span class="badge b-blue">${g ? g.name : "Unassigned"}</span>
+            ${bg ? `<span class="badge b-purple">${bg.name}</span>` : ""}
+            <span class="badge b-green">${m.wins || 0}W – ${m.losses || 0}L</span>
+          </div>
+          <h1 class="display-font hero-name">${u.username}</h1>
+          <div class="hero-stats-row">
+            <div class="hero-stat-pill"><span>Roster</span><strong>${roster.length} / ${ROSTER_SLOTS}</strong></div>
+            <div class="hero-stat-pill"><span>Budget</span><strong>${BUDGET - (m.pointsSpent || 0)} pts left</strong></div>
+            <div class="hero-stat-pill"><span>Snake</span><strong>${m.orderNo ? `#${m.orderNo}` : "—"}</strong></div>
+          </div>
+          <div class="hero-budget-bar"><span style="width:${budPct}%;"></span></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+            <button class="btn btn-purple btn-sm" onclick="openAvatarPickerModal()">🎭 Any Sprite / Pokémon</button>
+            <button class="btn btn-primary btn-sm" onclick="switchTab('my_matchup')">⚔️ My Matchup (Bo3)</button>
+            <button class="btn btn-secondary btn-sm" onclick="switchTab('my_roster')">📦 My 15 Slots</button>
+          </div>
+        </div>
+      </div>
+      ${topShowcase.length ? `
+        <div class="player-hero-showcase">
+          <div class="showcase-label">ACE SQUAD PREVIEW</div>
+          <div class="showcase-mons">
+            ${topShowcase.map(r => `
+              <div class="showcase-mon-chip" title="${r.name} (${r.points} pts)">
+                ${spriteImg(r.name, "sprite-lg")}
+                <span>${r.name}</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>` : ""}
+    </div>`;
+}
+
 export function viewPlayerDraft(el, currentUser) {
   const m = getMeta(currentUser.id);
   if (!m.draftGroupId) {
@@ -585,6 +636,7 @@ export function viewPlayerDraft(el, currentUser) {
   const turn = g.draftStarted && !g.draftComplete && !g.snakeDone && g.pickIndex >= 0 ? getSnakeTurn(g.draftOrder, g.pickIndex) : null;
   const isMine = turn && turn.playerId === currentUser.id;
   el.innerHTML = `
+    ${renderPlayerHeroBanner(currentUser)}
     <div class="grid-4">
       <div class="kpi"><div class="kpi-label">Draft Pool</div><div class="kpi-val">${g.name}</div></div>
       <div class="kpi"><div class="kpi-label">Snake Order</div><div class="kpi-val">#${m.orderNo}</div></div>
@@ -672,7 +724,7 @@ export function viewPlayerDraft(el, currentUser) {
 
 export function viewPlayerRoster(el, currentUser) {
   const m = getMeta(currentUser.id);
-  el.innerHTML = `<div class="card"><div class="card-header"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">${trainerAvatarImg(getUser(currentUser.id) || currentUser, "trainer-lg")}<div><h2>${currentUser.username}'s 15-Slot Roster</h2><div class="card-sub">Draft 8–10 Pokémon (max 100 pts). Extra slots hold stolen Pokémon.</div></div></div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><button class="btn btn-purple btn-sm" onclick="openAvatarPickerModal()">🎭 Change Trainer Sprite</button><span class="badge b-blue mono">${m.pointsSpent} / 100 PTS</span></div></div><div class="roster-grid">${Array.from({length:ROSTER_SLOTS},(_,i)=>m.roster[i]?`<div class="roster-slot"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span>${m.roster[i].borrowedFrom ? `<span class="badge b-purple" style="margin-top:4px;font-size:0.65rem;">Borrowed • Ret W${m.roster[i].returnWeek}</span>` : (m.roster[i].permanentStealFrom ? `<span class="badge b-amber" style="margin-top:4px;font-size:0.65rem;">Perm Steal</span>` : "")}<div style="margin-top:8px;">${renderTypes(m.roster[i].types)}</div></div>`:`<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`).join("")}</div></div>
+  el.innerHTML = `<div class="card"><div class="card-header"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">${trainerAvatarImg(getUser(currentUser.id) || currentUser, "trainer-xl")}<div><h2>${currentUser.username}'s 15-Slot Roster</h2><div class="card-sub">Draft 8–10 Pokémon (max 100 pts). Extra slots hold stolen Pokémon.</div></div></div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><button class="btn btn-purple btn-sm" onclick="openAvatarPickerModal()">🎭 Change Trainer Sprite</button><span class="badge b-blue mono">${m.pointsSpent} / 100 PTS</span></div></div><div class="roster-grid">${Array.from({length:ROSTER_SLOTS},(_,i)=>m.roster[i]?`<div class="roster-slot ${monTierClass(m.roster[i].points)}"><div class="slot-idx">Slot ${i+1}</div>${spriteImg(m.roster[i].name,"sprite-lg")}<div class="slot-name">${m.roster[i].name}</div><span class="badge b-blue">${m.roster[i].points} pts</span>${m.roster[i].borrowedFrom ? `<span class="badge b-purple" style="margin-top:4px;font-size:0.65rem;">Borrowed • Ret W${m.roster[i].returnWeek}</span>` : (m.roster[i].permanentStealFrom ? `<span class="badge b-amber" style="margin-top:4px;font-size:0.65rem;">Perm Steal</span>` : "")}<div style="margin-top:8px;">${renderTypes(m.roster[i].types)}</div></div>`:`<div class="roster-slot empty">Slot ${i+1}<br>Empty</div>`).join("")}</div></div>
   <div class="card" style="margin-top:18px;">
     <div class="card-header">
       <div>
@@ -737,7 +789,7 @@ function _renderBo3AndStealCard(m, currentUser, isPlayoff = false, stage = null)
           <div class="vs-name">${opp ? opp.username : "TBD"}</div>
           <div class="vs-score mono">${oppWins}</div>
         </div>
-        ${opp ? trainerAvatarImg(opp, "trainer-lg") : `<span class="trainer-avatar trainer-lg">?</span>`}
+        ${opp ? trainerAvatarImg(opp, "trainer-xl") : `<span class="trainer-avatar trainer-xl">?</span>`}
       </div>
     </div>
     <div class="card-sub" style="margin-bottom:10px;">${subTxt}</div>

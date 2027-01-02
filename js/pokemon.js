@@ -412,14 +412,52 @@ export function toShowdownSlug(name) {
   return lower.replace(/[^a-z0-9]/g, "");
 }
 
+export function getPokemonSpriteUrls(slug, animated = false, shiny = false) {
+  const s = String(slug || "substitute").trim().toLowerCase();
+  const base = s.includes("-") ? s.split("-")[0] : s;
+  const urls = [];
+  if (shiny) {
+    if (animated) urls.push(`https://play.pokemonshowdown.com/sprites/ani-shiny/${s}.gif`);
+    urls.push(`https://play.pokemonshowdown.com/sprites/home-shiny/${s}.png`);
+    urls.push(`https://play.pokemonshowdown.com/sprites/dex-shiny/${s}.png`);
+    urls.push(`https://play.pokemonshowdown.com/sprites/gen5-shiny/${s}.png`);
+  }
+  if (animated) urls.push(`https://play.pokemonshowdown.com/sprites/ani/${s}.gif`);
+  urls.push(`https://play.pokemonshowdown.com/sprites/home/${s}.png`);
+  urls.push(`https://play.pokemonshowdown.com/sprites/dex/${s}.png`);
+  urls.push(`https://play.pokemonshowdown.com/sprites/gen5/${s}.png`);
+  if (base && base !== s) {
+    urls.push(`https://play.pokemonshowdown.com/sprites/home/${base}.png`);
+    urls.push(`https://play.pokemonshowdown.com/sprites/dex/${base}.png`);
+  }
+  urls.push("https://play.pokemonshowdown.com/sprites/dex/substitute.png");
+  return [...new Set(urls)];
+}
+
+if (typeof window !== "undefined" && !window._pokeSpriteFallback) {
+  window._pokeSpriteFallback = function (img) {
+    if (!img) return;
+    const raw = img.dataset.fallbacks || "";
+    const list = raw ? raw.split("|").filter(Boolean) : [];
+    const idx = Number(img.dataset.fbIdx || "0");
+    if (idx < list.length) {
+      img.dataset.fbIdx = String(idx + 1);
+      img.src = list[idx];
+    } else {
+      img.onerror = null;
+      img.src = "https://play.pokemonshowdown.com/sprites/dex/substitute.png";
+    }
+  };
+}
+
 export function spriteImg(name, cls = "", forceAnimated = false) {
   const slug = toShowdownSlug(name);
   const safeAlt = String(name || "Pokemon").replace(/"/g, "&quot;");
   const useAni = forceAnimated || (typeof cls === "string" && (cls.includes("sprite-lg") || cls.includes("sprite-hero") || cls.includes("sprite-ani")));
-  if (useAni) {
-    return `<img class="sprite sprite-ani ${cls}" src="https://play.pokemonshowdown.com/sprites/ani/${slug}.gif" alt="${safeAlt}" loading="lazy" onerror="if(!this.dataset.f){this.dataset.f='1';this.src='https://play.pokemonshowdown.com/sprites/home/${slug}.png';}else if(this.dataset.f==='1'){this.dataset.f='2';this.src='https://play.pokemonshowdown.com/sprites/dex/${slug}.png';}else{this.onerror=null;this.src='https://play.pokemonshowdown.com/sprites/dex/substitute.png';}" />`;
-  }
-  return `<img class="sprite ${cls}" src="https://play.pokemonshowdown.com/sprites/home/${slug}.png" alt="${safeAlt}" loading="lazy" onerror="if(!this.dataset.f){this.dataset.f='1';this.src='https://play.pokemonshowdown.com/sprites/dex/${slug}.png';}else{this.onerror=null;this.src='https://play.pokemonshowdown.com/sprites/dex/substitute.png';}" />`;
+  const urls = getPokemonSpriteUrls(slug, useAni, false);
+  const primary = urls[0];
+  const fallbacks = urls.slice(1).join("|");
+  return `<img class="sprite ${useAni ? "sprite-ani " : ""}${cls}" src="${primary}" data-fallbacks="${fallbacks}" alt="${safeAlt}" loading="lazy" onerror="window._pokeSpriteFallback(this)" />`;
 }
 
 export const TRAINER_AVATARS = [
@@ -486,9 +524,43 @@ export function getTrainerAvatarId(userObj) {
   return TRAINER_AVATARS[Math.abs(hash) % TRAINER_AVATARS.length].id;
 }
 
+export function resolveAvatarInfo(avatarVal) {
+  const raw = String(avatarVal || "red").trim();
+  if (raw.startsWith("poke-shiny:")) {
+    const slug = toShowdownSlug(raw.slice(11));
+    const urls = getPokemonSpriteUrls(slug, true, true);
+    return { kind: "poke", url: urls[0], fallbacks: urls.slice(1).join("|") };
+  }
+  if (raw.startsWith("poke:")) {
+    const slug = toShowdownSlug(raw.slice(5));
+    const urls = getPokemonSpriteUrls(slug, true, false);
+    return { kind: "poke", url: urls[0], fallbacks: urls.slice(1).join("|") };
+  }
+  if (raw.startsWith("url:")) {
+    const u = raw.slice(4).trim();
+    return { kind: "url", url: u, fallbacks: "https://play.pokemonshowdown.com/sprites/trainers/red.png" };
+  }
+  const cleanId = raw.toLowerCase().replace(/[^a-z0-9_-]/g, "") || "red";
+  return {
+    kind: "trainer",
+    url: `https://play.pokemonshowdown.com/sprites/trainers/${cleanId}.png`,
+    fallbacks: "https://play.pokemonshowdown.com/sprites/trainers/red.png"
+  };
+}
+
 export function trainerAvatarImg(userObj, cls = "") {
   const id = getTrainerAvatarId(userObj);
+  const info = resolveAvatarInfo(id);
   const label = typeof userObj === "string" ? userObj : (userObj?.username || "Trainer");
   const safeAlt = String(label).replace(/"/g, "&quot;");
-  return `<span class="trainer-avatar ${cls}"><img src="https://play.pokemonshowdown.com/sprites/trainers/${id}.png" alt="${safeAlt}" loading="lazy" onerror="this.onerror=null;this.src='https://play.pokemonshowdown.com/sprites/trainers/red.png';" /></span>`;
+  const kindCls = info.kind === "poke" ? "avatar-poke" : (info.kind === "url" ? "avatar-url" : "avatar-trainer");
+  return `<span class="trainer-avatar ${kindCls} ${cls}"><img src="${info.url}" data-fallbacks="${info.fallbacks}" alt="${safeAlt}" loading="lazy" onerror="window._pokeSpriteFallback(this)" /></span>`;
+}
+
+export function monTierClass(points) {
+  const p = Number(points) || 0;
+  if (p >= 18) return "tier-mythic";
+  if (p >= 14) return "tier-elite";
+  if (p >= 10) return "tier-rare";
+  return "tier-core";
 }
